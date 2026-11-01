@@ -1,0 +1,17 @@
+# Сайт https://infecto2014-ai.github.io/konstruktor/ публикуется из ветки gh-pages.
+# После каждого пуша в main эта задача копирует main в gh-pages, и сайт обновляется сам.
+name: Обновить сайт
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: git push origin HEAD:refs/heads/gh-pages --force
