@@ -39,7 +39,7 @@ function migrateAreas(product, doc) {
   }
 }
 
-const snap = (doc) => JSON.stringify({ elements: doc.elements, backgrounds: doc.backgrounds, color: doc.color });
+const snap = (doc) => JSON.stringify({ elements: doc.elements, backgrounds: doc.backgrounds, color: doc.color, order: doc.order });
 
 export function createStore() {
   const listeners = new Set();
@@ -64,9 +64,12 @@ export function createStore() {
     load(product, doc) {
       state.product = product;
       state.doc = doc;
+      doc.backgrounds ??= {};
+      doc.assets ??= {};
+      doc.order ??= { size: product.sizes ? 'M' : null, quantity: 1 };
       migrateAreas(product, doc);
       const side = product.sides[0];
-      Object.assign(state.ui, { side: side.id, area: side.areas[0]?.id, selection: [], crop: null, view: 'edit' });
+      Object.assign(state.ui, { side: side.id, area: side.areas[0]?.id, selection: [], crop: null, view: 'edit', trial: null, keepRatio: true });
       past = [];
       future = [];
       emit('load');
@@ -78,6 +81,7 @@ export function createStore() {
      */
     change(mutate, opts = {}) {
       const before = snap(state.doc);
+      state.ui.trial = null;
       mutate(state.doc);
       state.doc.updated = Date.now();
       if (opts.history !== false) {
@@ -112,12 +116,17 @@ export function createStore() {
     },
 
     setUI(patch, what = 'ui') {
+      if (what !== 'trial') state.ui.trial = null;
       Object.assign(state.ui, patch);
       emit(what);
     },
 
     select(ids) {
-      state.ui.selection = ids;
+      state.ui.trial = null;
+      state.ui.selection = [...new Set(ids)].filter((id) => {
+        const e = api.el(id);
+        return e && e.side === state.ui.side && e.area === state.ui.area;
+      });
       if (state.ui.crop && !ids.includes(state.ui.crop)) state.ui.crop = null;
       emit('selection');
     },
@@ -134,6 +143,7 @@ export function createStore() {
 
   function restore(s) {
     const d = JSON.parse(s);
+    state.ui.trial = null;
     Object.assign(state.doc, d);
     state.ui.selection = state.ui.selection.filter((id) => api.el(id));
     state.ui.crop = null;

@@ -5,8 +5,9 @@
 // Всё строится из модели документа, а не из скриншота экрана.
 
 import { elementMarkup, areaShapeMarkup, areaTransform } from '../elements/index.js';
+import { photoFonts } from '../elements/photo-template.js';
 import { embeddedFontCSS } from '../fonts/fonts.js';
-import { isDarkColor, loadImage, elementAABB, unionBox } from '../core/util.js';
+import { isDarkColor, loadImage, elementAABB, unionBox, blobToDataURL } from '../core/util.js';
 import { productColor } from '../editor/canvas.js';
 
 export const PRINT_DPI = 300;
@@ -30,17 +31,19 @@ export function usedAreas(doc, product) {
 }
 
 /** Габариты дизайна в области (мм), обрезанные границей области */
-export function designBox(doc, sideId, area) {
+export function designBox(doc, sideId, area, application) {
   const els = areaEls(doc, sideId, area.id);
-  if (doc.backgrounds[sideId + ':' + area.id]) return { w: area.w, h: area.h };
-  const b = unionBox(els.map(elementAABB));
+  const defaultId = sideId + ':' + area.id;
+  if ((!application || application === defaultId) && doc.backgrounds[defaultId]) return { x: 0, y: 0, w: area.w, h: area.h };
+  const list = application ? els.filter(e => (e.placement || defaultId) === application) : els;
+  const b = unionBox(list.map(elementAABB));
   if (!b) return null;
   const x = Math.max(0, b.x), y = Math.max(0, b.y), x2 = Math.min(area.w, b.x2), y2 = Math.min(area.h, b.y2);
-  return { w: Math.max(0, x2 - x), h: Math.max(0, y2 - y) };
+  return { x, y, w: Math.max(0, x2 - x), h: Math.max(0, y2 - y) };
 }
 
 function fontsOf(els) {
-  return els.filter((e) => e.type === 'text').map((e) => e.font);
+  return els.flatMap((e) => e.type === 'photoPrint' ? photoFonts(e) : e.type === 'text' ? [e.font] : []);
 }
 
 /** Печатный SVG одной области: размер в мм, всё, что за границей, обрезано */
@@ -86,9 +89,31 @@ export async function mockupSVG(doc, product, sideId) {
   );
 }
 
+// SVG внутри <img> не загружает внешние изображения. Заготовки ограничены origin редактора.
+const imageData = new Map();
+async function embedMockupImages(svg) {
+  const refs = [...svg.matchAll(/<image\b[^>]*?\bhref="([^"]+)"/g)];
+  for (const href of new Set(refs.map(match => match[1]))) {
+    if (href.startsWith('data:')) continue;
+    const url = new URL(href, document.baseURI);
+    if (url.origin !== location.origin) throw new Error('Заготовка находится на другом сайте');
+    if (!imageData.has(url.href)) {
+      imageData.set(url.href, fetch(url).then(response => {
+        if (!response.ok) throw new Error('Не удалось загрузить заготовку изделия');
+        return response.blob();
+      }).then(blobToDataURL).catch(error => {
+        imageData.delete(url.href);
+        throw error;
+      }));
+    }
+    svg = svg.replaceAll(`href="${href}"`, `href="${await imageData.get(url.href)}"`);
+  }
+  return svg;
+}
+
 /** SVG-строка → холст нужного размера */
 export async function rasterize(svg, w, h, background) {
-  const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
+  const url = URL.createObjectURL(new Blob([await embedMockupImages(svg)], { type: 'image/svg+xml' }));
   try {
     const img = await loadImage(url);
     const c = document.createElement('canvas');
@@ -133,15 +158,19 @@ async function withDpi(blob, dpi) {
   dv.setUint32(12, ppm);
   chunk[16] = 1; // единица — метр
   dv.setUint32(17, crc32(chunk.subarray(4, 17)));
-  const at = 33; // сигнатура (8) + IHDR (25)
-  const out = new Uint8Array(src.length + 21);
-  out.set(src.subarray(0, at), 0);
-  out.set(chunk, at);
-  out.set(src.subarray(at), at + 21);
-  return new Blob([out], { type: 'image/png' });
+  // Некоторые браузеры уже записывают 96 dpi. В итоговом PNG допустим один pHYs.
+  const parts = [src.subarray(0, 33), chunk];
+  const original = new DataView(src.buffer);
+  for (let pos = 33; pos < src.length;) {
+    const end = pos + original.getUint32(pos) + 12;
+    if (original.getUint32(pos + 4) !== 0x70485973) parts.push(src.subarray(pos, end));
+    pos = end;
+  }
+  return new Blob(parts, { type: 'image/png' });
 }
 
-const toBlob = (c, type = 'image/png', q) => new Promise((r) => c.toBlob(r, type, q));
+const toBlob = canvas => new Promise((resolve, reject) => canvas.toBlob(blob =>
+  blob ? resolve(blob) : reject(new Error('Браузеру не хватило памяти для PNG')), 'image/png'));
 
 /** Разрешение, которое реально поместится в холст браузера */
 export function feasibleDpi(a, dpi = PRINT_DPI) {
@@ -169,6 +198,11 @@ export async function mockupPNG(doc, product, sideId, size = 2000, background = 
 
 /** Маленькая картинка для списка проектов */
 export async function thumbnail(doc, product, sideId) {
+  if (product.preview?.type === 'mug') {
+    const { renderMug } = await import('../editor/mug.js');
+    const canvas = await renderMug(doc, product, { view: 'right', hot: true, scale: 2 });
+    return canvas.toDataURL('image/webp', 0.8);
+  }
   const side = product.sides.find((s) => s.id === sideId) || product.sides[0];
   const k = 240 / Math.max(side.width, side.height);
   const c = await rasterize(await mockupSVG(doc, product, side.id), side.width * k, side.height * k, '#f7f1e3');

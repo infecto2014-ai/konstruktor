@@ -1,7 +1,7 @@
 // Изображения клиента: проверка, оптимизация, размещение, обрезка, оценка
 // качества для печати. Сюда же подключаются внешние обработчики (удаление фона).
 
-import { uid, round, blobToDataURL, loadImage } from '../core/util.js';
+import { uid, round, clamp, blobToDataURL, loadImage } from '../core/util.js';
 import { shapePath } from './library.js';
 
 export const ACCEPT = 'image/jpeg,image/png,image/webp';
@@ -19,18 +19,6 @@ export function registerImageProcessor(p) {
   imageProcessors.push(p);
 }
 
-function hasAlpha(img) {
-  const c = document.createElement('canvas');
-  const s = Math.min(1, 256 / Math.max(img.naturalWidth, img.naturalHeight));
-  c.width = Math.max(1, Math.round(img.naturalWidth * s));
-  c.height = Math.max(1, Math.round(img.naturalHeight * s));
-  const g = c.getContext('2d', { willReadFrequently: true });
-  g.drawImage(img, 0, 0, c.width, c.height);
-  const d = g.getImageData(0, 0, c.width, c.height).data;
-  for (let i = 3; i < d.length; i += 4) if (d[i] < 250) return true;
-  return false;
-}
-
 /** Файл → оптимизированный ресурс { src, w, h, name } */
 export async function prepareImage(file) {
   if (!/^image\/(jpeg|png|webp)$/.test(file.type)) throw new Error('Поддерживаются JPG, PNG и WEBP');
@@ -40,18 +28,14 @@ export async function prepareImage(file) {
     const img = await loadImage(url);
     const W = img.naturalWidth, H = img.naturalHeight;
     const scale = Math.min(1, MAX_SIDE / Math.max(W, H));
-    // небольшой JPG без изменений — не пережимаем лишний раз
-    if (scale === 1 && file.type === 'image/jpeg' && file.size < 4 * 1024 * 1024) {
-      return { src: await blobToDataURL(file), w: W, h: H, name: file.name };
-    }
-    const alpha = file.type !== 'image/jpeg' && hasAlpha(img);
+    if (scale === 1) return { src: await blobToDataURL(file), w: W, h: H, name: file.name };
     const c = document.createElement('canvas');
-    c.width = Math.round(W * scale);
-    c.height = Math.round(H * scale);
+    c.width = Math.max(1, Math.round(W * scale));
+    c.height = Math.max(1, Math.round(H * scale));
     const g = c.getContext('2d');
     g.imageSmoothingQuality = 'high';
     g.drawImage(img, 0, 0, c.width, c.height);
-    const type = alpha ? 'image/png' : 'image/jpeg';
+    const type = file.type === 'image/jpeg' ? 'image/jpeg' : 'image/png';
     const blob = await new Promise((r) => c.toBlob(r, type, 0.92));
     return { src: await blobToDataURL(blob), w: c.width, h: c.height, name: file.name };
   } finally {
@@ -66,8 +50,8 @@ export function createImage(assetId, asset, area, at) {
     id: uid(),
     type: 'image',
     asset: assetId,
-    x: at ? at.x : area.w / 2,
-    y: at ? at.y : area.h / 2,
+    x: at ? clamp(at.x, asset.w * fit / 2, area.w - asset.w * fit / 2) : area.w / 2,
+    y: at ? clamp(at.y, asset.h * fit / 2, area.h - asset.h * fit / 2) : area.h / 2,
     w: asset.w * fit,
     h: asset.h * fit,
     rotation: 0,
@@ -154,7 +138,7 @@ export function imageDpi(e, assets) {
   const a = assets[e.asset];
   if (!a) return 0;
   const cw = e.crop ? e.crop.w : a.w;
-  return Math.round(cw / (e.w / 25.4));
+  return Math.round(25.4 * Math.min(cw / e.w, (e.crop?.h || a.h) / e.h) + 1e-8);
 }
 
 export function dpiVerdict(dpi) {
@@ -169,13 +153,13 @@ export function dpiVerdict(dpi) {
  * edge — какие края двигаем: {l,r,t,b} — смещения в мм в локальных осях элемента.
  */
 export function applyCrop(e0, asset, d) {
-  const k = e0.w / e0.crop.w; // мм на пиксель
+  const k = e0.w / e0.crop.w, ky = e0.h / e0.crop.h;
   const c = { ...e0.crop };
-  let l = c.x + (d.l || 0) / k, r = c.x + c.w + (d.r || 0) / k, t = c.y + (d.t || 0) / k, b = c.y + c.h + (d.b || 0) / k;
+  let l = c.x + (d.l || 0) / k, r = c.x + c.w + (d.r || 0) / k, t = c.y + (d.t || 0) / ky, b = c.y + c.h + (d.b || 0) / ky;
   const min = 4 / k; // окно не меньше 4 мм
   l = Math.max(0, Math.min(l, r - min));
-  t = Math.max(0, Math.min(t, b - min));
+  t = Math.max(0, Math.min(t, b - 4 / ky));
   r = Math.min(asset.w, Math.max(r, l + min));
-  b = Math.min(asset.h, Math.max(b, t + min));
+  b = Math.min(asset.h, Math.max(b, t + 4 / ky));
   return { x: l, y: t, w: r - l, h: b - t, k };
 }

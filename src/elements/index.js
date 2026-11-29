@@ -2,14 +2,16 @@
 // поэтому печатный файл совпадает с тем, что клиент видит на экране.
 
 import { round, uid } from '../core/util.js';
+import { photoTemplateMarkup } from './photo-template.js';
 import { textMarkup } from './text.js';
 import { imageMarkup } from './image.js';
 import { shapeMarkup } from './shapes.js';
 import { LIBRARY } from './library.js';
 
-export const TYPE_TITLES = { text: 'Текст', image: 'Изображение', shape: 'Фигура' };
+export const TYPE_TITLES = { text: 'Текст', image: 'Изображение', shape: 'Фигура', photoPrint: 'Фотопринт' };
 
 export function innerMarkup(e, assets) {
+  if (e.type === 'photoPrint') return photoTemplateMarkup(e, assets);
   if (e.type === 'text') return textMarkup(e);
   if (e.type === 'image') return imageMarkup(e, assets);
   if (e.type === 'shape') return shapeMarkup(e);
@@ -31,6 +33,7 @@ export function elementMarkup(e, assets) {
 
 /** Подпись для списка слоёв */
 export function elementLabel(e) {
+  if (e.type === 'photoPrint') return 'Фотопринт «' + e.word + '»';
   if (e.type === 'text') return (e.text || '').split('\n')[0].slice(0, 28) || 'Текст';
   if (e.type === 'shape') return LIBRARY.find((x) => x.kind === e.kind)?.title || 'Фигура';
   return 'Изображение';

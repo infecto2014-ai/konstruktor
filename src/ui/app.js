@@ -2,10 +2,10 @@
 // инструменты слева, настройки справа, области печати и масштаб снизу.
 // На телефоне инструменты уезжают вниз, панели — в шторки.
 
-import { h, uid, debounce, isDarkColor } from '../core/util.js';
+import { h, uid, download, isDarkColor } from '../core/util.js';
 import { icon } from './icons.js';
 import { createStore, createDoc } from '../core/store.js';
-import { saveProject, loadProject, rememberLast, lastProjectId, projectFromFile, pruneAssets } from '../core/storage.js';
+import { saveProject, loadProject, rememberLast, lastProjectId, projectFromFile, projectToBlob, pruneAssets } from '../core/storage.js';
 import { createCanvas, productColor } from '../editor/canvas.js';
 import { attachInteraction } from '../editor/interaction.js';
 import { createActions } from '../editor/actions.js';
@@ -13,6 +13,8 @@ import { createPanels, PANELS } from './panels.js';
 import { createProps } from './props.js';
 import { loadProduct, products } from '../products/index.js';
 import { ACCEPT } from '../elements/image.js';
+import { openPhotoTemplate } from './photo-template.js';
+import { photoFonts } from '../elements/photo-template.js';
 import { ensureFont } from '../fonts/fonts.js';
 
 export async function createApp(root, options = {}) {
@@ -33,28 +35,31 @@ export async function createApp(root, options = {}) {
   const file = h('input', { type: 'file', accept: ACCEPT, multiple: true, hidden: true });
   const projFile = h('input', { type: 'file', accept: '.json,application/json', hidden: true });
 
-  const sideTabs = h('div', { class: 'kz-sides', role: 'tablist', 'aria-label': 'Сторона изделия' });
+  const sideTabs = h('div', { class: 'kz-sides', role: 'group', 'aria-label': 'Сторона изделия' });
   const productChip = h('button', { class: 'kz-prodchip', title: 'Сменить изделие', onclick: () => openPanel('catalog') });
   const undoB = h('button', { class: 'kz-ib', title: 'Отменить (Ctrl+Z)', 'aria-label': 'Отменить', html: icon('undo'), onclick: () => store.undo() });
   const redoB = h('button', { class: 'kz-ib', title: 'Повторить (Ctrl+Shift+Z)', 'aria-label': 'Повторить', html: icon('redo'), onclick: () => store.redo() });
   const previewB = h('button', { class: 'kz-ib', title: 'Просмотр без рамок', 'aria-label': 'Просмотр без рамок', 'aria-pressed': 'false', html: icon('eye'), onclick: () => setPreview(!root.classList.contains('is-preview')) });
-  const saved = h('span', { class: 'kz-saved' });
-  const doneB = h('button', { class: 'kz-btn kz-btn-primary kz-done', html: icon('check', 18) + '<span>Готово</span>', onclick: () => openFinish() });
+  const saved = h('span', { class: 'kz-saved', role: 'status', 'aria-live': 'polite' });
+  const finishLabel = options.onEstimate ? 'В смету' : 'Файлы';
+  const doneB = h('button', { class: 'kz-btn kz-btn-primary kz-done', 'aria-label': finishLabel, onclick: () => openFinish() }, h('span', { html: icon('check', 18), 'aria-hidden': 'true' }), h('span', null, finishLabel));
 
   const top = h('header', { class: 'kz-top' },
     h('div', { class: 'kz-isle kz-isle-l' },
-      h('span', { class: 'kz-mark', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')),
+      options.returnUrl ? h('a', { href: options.returnUrl, class: 'kz-back', 'aria-label': 'Вернуться к товару', title: 'Вернуться к товару', html: icon('back', 20) }) : null,
+      !options.returnUrl ? h('img', { class: 'kz-logo', src: new URL('../../styles/logo.svg', import.meta.url).href, alt: 'Мастерская сувениров' }) : null,
       productChip),
     h('div', { class: 'kz-isle kz-isle-c' }, sideTabs),
     h('div', { class: 'kz-isle kz-isle-r' }, saved, undoB, redoB, previewB, doneB));
 
+  const panelId = uid('kz-panel-');
   const toolBtns = PANELS.map((p) =>
-    h('button', { class: 'kz-tool', 'data-panel': p.id, 'aria-label': p.title, title: p.title, onclick: () => togglePanel(p.id) }, h('span', { html: icon(p.icon, 22) }), h('span', null, p.title)));
+    h('button', { class: 'kz-tool', 'data-panel': p.id, 'aria-label': p.title, 'aria-controls': panelId, 'aria-expanded': 'false', title: p.title, onclick: () => togglePanel(p.id) }, h('span', { html: icon(p.icon, 26) }), h('span', null, p.title)));
   const tools = h('nav', { class: 'kz-tools', 'aria-label': 'Инструменты' }, toolBtns);
 
   const panelTitle = h('h3');
   const panelBody = h('div', { class: 'kz-panel-body' });
-  const panel = h('aside', { class: 'kz-panel', 'aria-label': 'Панель инструмента' },
+  const panel = h('aside', { id: panelId, class: 'kz-panel', 'aria-label': 'Панель инструмента' },
     h('header', null, panelTitle, h('button', { class: 'kz-ib', 'aria-label': 'Закрыть панель', html: icon('close', 18), onclick: () => togglePanel(null) })),
     panelBody);
 
@@ -71,24 +76,38 @@ export async function createApp(root, options = {}) {
 
   const stageHost = h('div', { class: 'kz-stagehost' });
   const mugHost = h('div', { class: 'kz-mughost', hidden: true });
-  const empty = h('div', { class: 'kz-empty' },
-    h('b', null, 'Начните с фото или надписи'),
-    h('span', null, 'Перетащите картинку прямо на изделие'),
-    h('div', { class: 'kz-row' },
-      h('button', { class: 'kz-btn kz-btn-dark', html: icon('image', 18) + '<span>Загрузить фото</span>', onclick: () => file.click() }),
-      h('button', { class: 'kz-btn kz-btn-ghost', html: icon('text', 18) + '<span>Текст</span>', onclick: () => actions.addText() }),
-      h('button', { class: 'kz-btn kz-btn-ghost', html: icon('sparkle', 18) + '<span>Шаблоны</span>', onclick: () => openPanel('templates') })));
-  const ctx = h('div', { class: 'kz-ctx', role: 'toolbar', 'aria-label': 'Действия с объектом' });
+  const addMenu = h('div', { class: 'kz-add-menu', hidden: true, 'aria-label': 'Добавить на изделие' },
+    h('button', { onclick: () => { closeAdd(); file.click(); } }, 'Изображение'),
+    h('button', { onclick: async () => { closeAdd(); await actions.addText(); focusProps('text'); } }, 'Текст'),
+    h('button', { onclick: () => { closeAdd(); openPanel('templates'); } }, 'Шаблон'));
+  const addButton = h('button', { class: 'kz-btn kz-btn-primary', 'aria-expanded': 'false', onclick: () => {
+    addMenu.hidden = !addMenu.hidden;
+    addButton.setAttribute('aria-expanded', String(!addMenu.hidden));
+    if (!addMenu.hidden) addMenu.firstChild.focus();
+  } }, h('span', { html: icon('plus', 17) }), 'Добавить принт');
+  const empty = h('div', { class: 'kz-empty' }, addButton, addMenu);
+  function closeAdd() { addMenu.hidden = true; addButton.setAttribute('aria-expanded', 'false'); }
 
   const propsBody = h('div', { class: 'kz-props-body' });
-  const props = h('aside', { class: 'kz-props', 'aria-label': 'Настройки' }, h('button', { class: 'kz-props-grip', 'aria-label': 'Развернуть настройки', onclick: () => props.classList.toggle('is-expanded') }), propsBody);
+  const placementList = h('section', { class: 'kz-placements', 'aria-label': 'Нанесения по зонам' });
+  const sheetDone = h('button', { class: 'kz-sheet-done', onclick: () => {
+    document.activeElement?.blur();
+    store.select([]);
+    openPanel(null);
+    canvas.setFocus(false);
+    previewB.focus();
+  } }, 'Готово');
+  const props = h('aside', { class: 'kz-props', 'aria-label': 'Настройки' }, placementList, sheetDone, propsBody);
 
-  root.replaceChildren(stageHost, mugHost, top, tools, panel, bottom, colorsBar, empty, ctx, props, toast, file, projFile);
+  root.replaceChildren(stageHost, mugHost, top, tools, panel, bottom, colorsBar, empty, props, toast, file, projFile);
+
+  props.insertBefore(colorsBar, sheetDone);
+  window.visualViewport?.addEventListener('resize', () => root.style.setProperty('--keyboard-height', window.visualViewport.height + 'px'));
 
   // ---------- модули ----------
   const canvas = createCanvas(store, stageHost);
   const actions = createActions(store, notify);
-  const app = { root, store, actions, canvas, notify, options, openPanel, pickFile: () => file.click(), pickProjectFile: () => projFile.click(), switchProduct, openProject, runProcessor, focusText: null, openFonts: null };
+  const app = { root, store, actions, canvas, notify, options, openPanel, openPlacement, pickFile: () => file.click(), pickProjectFile: () => projFile.click(), switchProduct, openProject, runProcessor, focusText: null, openFonts: null };
   attachInteraction(store, canvas, { onRemeasure: (ids) => actions.remeasure(ids) });
   const panels = createPanels(app);
   createProps(app, propsBody);
@@ -99,23 +118,37 @@ export async function createApp(root, options = {}) {
   function updateInsets() {
     const R = root.getBoundingClientRect();
     const rect = (el) => (el.offsetParent && getComputedStyle(el).visibility !== 'hidden' ? el.getBoundingClientRect() : null);
-    const t = rect(top), b = rect(bottom), d = rect(tools), p = S.ui.panel ? rect(panel) : null, pr = S.ui.selection.length ? rect(props) : null;
+    const t = rect(top), b = rect(bottom), d = rect(tools), p = S.ui.panel ? rect(panel) : null, pr = rect(props);
     if (mobile()) {
-      const sheet = pr || p, em = rect(empty);
-      canvas.setInsets({ top: t ? t.bottom - R.top : 0, bottom: R.bottom - Math.min(sheet ? sheet.top : Infinity, em ? em.top : Infinity, b ? b.top : Infinity, d ? d.top : Infinity), left: 0, right: 0 });
+      const sheet = p || pr;
+      const low = Math.min(...[sheet, b, d].filter(Boolean).map((el) => el.top), R.bottom);
+      canvas.setInsets({ top: t ? t.bottom - R.top : 0, bottom: R.bottom - low, left: 0, right: 0 });
     } else {
-      const em = rect(empty);
-      canvas.setInsets({ top: t ? t.bottom - R.top : 0, bottom: R.bottom - Math.min(b ? b.top : R.bottom, em ? em.top : R.bottom), left: (p || d ? (p || d).right : R.left) - R.left, right: pr ? R.right - pr.left : 0 });
+      canvas.setInsets({ top: t ? t.bottom - R.top : 0, bottom: b ? R.bottom - b.top : 0, left: (p || d ? (p || d).right : R.left) - R.left, right: pr ? R.right - pr.left : 0 });
+    }
+    if (!empty.hidden && S.product) {
+      const a = store.area(), m = canvas.areaNode(a.id)?.getScreenCTM();
+      if (m) {
+        const c = new DOMPoint(a.w / 2, a.h / 2).matrixTransform(m);
+        empty.style.left = (c.x - R.left) + 'px';
+        empty.style.top = (c.y - R.top) + 'px';
+      }
     }
   }
-  new ResizeObserver(() => requestAnimationFrame(updateInsets)).observe(root);
-  const settle = () => setTimeout(updateInsets, 240); // после анимации панелей
+  const observer = new ResizeObserver(() => requestAnimationFrame(updateInsets));
+  [root, top, props, panel, bottom].forEach((node) => observer.observe(node));
+  const settle = () => { requestAnimationFrame(updateInsets); setTimeout(updateInsets, 220); };
 
   // ---------- панели ----------
   function openPanel(id) {
+    closeAdd();
     S.ui.panel = id;
     root.dataset.panel = id || '';
-    toolBtns.forEach((b) => b.classList.toggle('is-on', b.dataset.panel === id));
+    toolBtns.forEach((b) => {
+      const active = b.dataset.panel === id;
+      b.classList.toggle('is-on', active);
+      b.setAttribute('aria-expanded', String(active));
+    });
     if (id) {
       panelTitle.textContent = PANELS.find((p) => p.id === id).title;
       panels.render(id, panelBody);
@@ -130,29 +163,79 @@ export async function createApp(root, options = {}) {
     root.classList.toggle('is-preview', on);
     previewB.classList.toggle('is-on', on);
     previewB.setAttribute('aria-pressed', String(on));
-    if (on) store.select([]);
+    document.activeElement?.blur();
+    if (on) {
+      editPlace = { side: S.ui.side, area: S.ui.area, selection: [...S.ui.selection], view: S.ui.view, panel: S.ui.panel, camera: canvas.camera() };
+      openPanel(null);
+      const side = usedSides().find((s) => s.id === S.ui.side) || usedSides()[0] || store.side();
+      setSide(side.id);
+      if (S.product.preview?.type === 'mug') setView('mug');
+      canvas.setFocus(false);
+    } else if (editPlace) {
+      const prev = editPlace;
+      editPlace = null;
+      store.setUI({ side: prev.side, area: prev.area, view: prev.view, crop: null }, 'side');
+      store.select(prev.selection);
+      canvas.restoreCamera(prev.camera);
+      openPanel(prev.panel);
+    }
+    previewB.setAttribute('aria-label', on ? 'Вернуться к редактированию' : 'Просмотр без рамок');
+    previewB.title = previewB.getAttribute('aria-label');
+    drawTop();
+    settle();
   }
 
   // ---------- верхняя и нижняя панели ----------
+  let editPlace = null, sleevesOpen = false;
+  matchMedia('(max-width: 859px)').addEventListener('change', () => {
+    if (S.product) { sleevesOpen = false; drawTop(); settle(); }
+  });
+  function usedSides() {
+    return S.product.sides.filter((s) => s.areas.some((a) => S.doc.backgrounds[s.id + ':' + a.id] || store.areaElements(s.id, a.id).some((e) => !e.hidden)));
+  }
+  function openPlacement(side, area, ids) {
+    if (S.ui.view === 'mug') setView('edit');
+    if (S.ui.side !== side) setSide(side);
+    store.setUI({ area, view: 'edit' }, 'area');
+    store.select(ids);
+    openPanel(null);
+    canvas.setFocus(true);
+    drawWorkbar();
+    settle();
+  }
   function drawTop() {
     const p = S.product;
     const c = p.colors?.find((x) => x.id === S.doc.color);
-    productChip.innerHTML = `${c ? `<i style="--sw:${c.hex}"></i>` : ''}<span>${p.title}</span>${icon('down', 16)}`;
-    sideTabs.replaceChildren(...(p.sides.length > 1 ? p.sides.map((s) =>
-      h('button', { role: 'tab', class: 'kz-side' + (s.id === S.ui.side ? ' is-on' : ''), 'aria-selected': s.id === S.ui.side ? 'true' : 'false', onclick: () => setSide(s.id) },
-        ...(s.short ? [h('span', { class: 'kz-side-full' }, s.title), h('span', { class: 'kz-side-short' }, s.short)] : [s.title]),
-        sideCount(s) ? h('i', null, String(sideCount(s))) : null)) : []));
-    sideTabs.parentElement.hidden = p.sides.length < 2;
+    productChip.innerHTML = `${c ? `<i style="--sw:${c.hex}"></i>` : ''}<span>${p.title}</span>${icon('chevronDown', 16)}`;
+    const preview = root.classList.contains('is-preview');
+    const sides = preview && usedSides().length ? usedSides() : p.sides;
+    const previousFocus = sideTabs.contains(document.activeElement) ? document.activeElement.textContent : '';
+    const tabs = [];
+    const sleeves = sides.filter((s) => ['left', 'right'].includes(s.id));
+    for (const side of sides) {
+      if (!preview && mobile() && sleeves.includes(side)) {
+        if (side !== sleeves[0]) continue;
+        tabs.push(h('button', { class: 'kz-side', 'aria-expanded': String(sleevesOpen), onclick: () => { sleevesOpen = !sleevesOpen; drawTop(); } }, 'Рукава', h('span', { html: icon('chevronDown', 14) })));
+        continue;
+      }
+      tabs.push(sideButton(side));
+    }
+    sideTabs.replaceChildren(...tabs);
+    if (mobile() && sleevesOpen && !preview && sleeves.length) sideTabs.append(h('div', { class: 'kz-sleeves' }, sleeves.map(sideButton)));
+    sideTabs.parentElement.hidden = sides.length < 2;
+    if (previousFocus) ([...sideTabs.querySelectorAll('button')].find((b) => b.textContent === previousFocus) || sideTabs.querySelector('[aria-expanded]'))?.focus({ preventScroll: true });
+    function sideButton(s) {
+      return h('button', { class: 'kz-side' + (s.id === S.ui.side ? ' is-on' : ''), 'aria-pressed': String(s.id === S.ui.side), onclick: () => { sleevesOpen = false; setSide(s.id); } }, s.title);
+    }
     undoB.disabled = !store.canUndo();
     redoB.disabled = !store.canRedo();
   }
-  const sideCount = (s) => S.doc.elements.filter((e) => e.side === s.id).length;
 
   function drawColors() {
     const p = S.product;
     colorsBar.hidden = !p.colors;
-    if (!p.colors) return;
-    colorsBar.replaceChildren(...p.colors.map((c) =>
+    if (!p.colors) { root.dataset.tone = 'light'; return; }
+    colorsBar.replaceChildren(...p.colors.filter((c) => !c.legacy || c.id === S.doc.color).map((c) =>
       h('button', { class: 'kz-swatch' + (c.id === S.doc.color ? ' is-on' : ''), style: `--sw:${c.hex}`, title: c.name, 'aria-label': c.name, onclick: () => actions.setColor(c.id) })));
     // фон студии подстраивается под изделие, чтобы и белое, и чёрное смотрелось контрастно
     root.dataset.tone = isDarkColor(productColor(p, S.doc)) ? 'dark' : 'light';
@@ -160,6 +243,7 @@ export async function createApp(root, options = {}) {
 
   function setSide(id) {
     const s = S.product.sides.find((x) => x.id === id);
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches && S.ui.side !== id) stageHost.animate([{ opacity: .55 }, { opacity: 1 }], { duration: 160, easing: 'ease-out' });
     store.setUI({ side: id, area: s.areas[0].id, selection: [], crop: null, view: 'edit' }, 'side');
   }
 
@@ -172,7 +256,7 @@ export async function createApp(root, options = {}) {
       const mk = (v, ico, t) => h('button', { class: 'kz-seg-b' + (S.ui.view === v ? ' is-on' : ''), html: icon(ico, 18) + `<span>${t}</span>`, onclick: () => setView(v) });
       const segs = [mk('edit', 'flat', 'Развёртка'), mk('mug', 'mug', 'На кружке')];
       if (S.ui.view === 'mug') {
-        segs.push(h('button', { class: 'kz-seg-b', title: 'Повернуть кружку', html: icon('flipH', 18), onclick: () => store.setUI({ mugView: S.ui.mugView === 'left' ? 'right' : 'left' }, 'mug') }));
+        segs.push(h('button', { class: 'kz-seg-b', title: 'Повернуть кружку', html: icon('rotateView', 18) + `<span>Ручка ${S.ui.mugView === 'left' ? 'слева' : 'справа'}</span>`, onclick: () => store.setUI({ mugView: S.ui.mugView === 'left' ? 'right' : 'left' }, 'mug') }));
         if (S.product.chameleon) segs.push(h('button', { class: 'kz-seg-b' + (S.ui.mugHot ? ' is-on' : ''), title: 'Кружка-хамелеон: рисунок проявляется от горячего', html: icon('fire', 18) + `<span>${S.ui.mugHot ? 'Горячая' : 'Холодная'}</span>`, onclick: () => store.setUI({ mugHot: !S.ui.mugHot }, 'mug') }));
       }
       viewSeg.replaceChildren(...segs);
@@ -184,7 +268,7 @@ export async function createApp(root, options = {}) {
     zoomBox.hidden = focusB.hidden = mugView;
     focusB.innerHTML = icon(canvas.getFocus() ? 'product' : 'fit', 16) + `<span>${canvas.getFocus() ? 'Всё изделие' : 'Область крупно'}</span>`;
     const wasEmpty = !empty.hidden;
-    empty.hidden = S.doc.elements.some((e) => e.side === S.ui.side) || mugView;
+    empty.hidden = S.doc.elements.some((e) => !e.hidden && e.side === S.ui.side && e.area === S.ui.area) || !!S.doc.backgrounds[S.ui.side + ':' + S.ui.area] || mugView;
     if (wasEmpty !== !empty.hidden) settle();
   }
 
@@ -197,7 +281,7 @@ export async function createApp(root, options = {}) {
     const on = S.ui.view === 'mug';
     stageHost.hidden = on;
     mugHost.hidden = !on;
-    if (!on) return canvas.fit();
+    if (!on) { ++mugToken; return; }
     const t = ++mugToken;
     const { renderMug } = await import('../editor/mug.js');
     const c = await renderMug(S.doc, S.product, { view: S.ui.mugView || 'right', hot: S.ui.mugHot });
@@ -215,37 +299,9 @@ export async function createApp(root, options = {}) {
     drawWorkbar();
   };
 
-  // ---------- плавающая панель над выделенным объектом ----------
-  function drawCtx() {
-    const sel = store.selected().filter((e) => e.side === S.ui.side);
-    const r = sel.length && S.ui.view !== 'mug' ? canvas.selectionRect() : null;
-    if (!r) return ctx.classList.remove('is-on');
-    const R = root.getBoundingClientRect();
-    const locked = sel.some((e) => e.locked);
-    const one = sel.length === 1 ? sel[0] : null;
-    const key = sel.map((e) => e.id + e.locked).join() + (S.ui.crop || '');
-    if (ctx.dataset.key !== key) {
-      ctx.dataset.key = key;
-      const b = (ico, title, fn, cls = '') => h('button', { class: 'kz-ib ' + cls, title, 'aria-label': title, html: icon(ico, 18), onclick: fn });
-      const kids = [];
-      if (one?.type === 'text' && !locked) kids.push(h('button', { class: 'kz-ctx-t', title: 'Изменить текст', html: icon('text', 16) + 'Изменить', onclick: () => focusProps('text') }));
-      if (one?.type === 'image' && !locked) kids.push(h('button', { class: 'kz-ctx-t' + (S.ui.crop ? ' is-on' : ''), html: icon(S.ui.crop ? 'check' : 'crop', 16) + (S.ui.crop ? 'Готово' : 'Обрезать'), onclick: () => store.setUI({ crop: S.ui.crop ? null : one.id }, 'crop') }));
-      if (!locked) kids.push(b('copy', 'Дублировать', () => actions.duplicate()), b('up', 'Выше', () => actions.order('up')), b('down', 'Ниже', () => actions.order('down')));
-      kids.push(b(locked ? 'lock' : 'unlock', locked ? 'Разблокировать' : 'Заблокировать', () => actions.toggle('locked'), locked ? 'is-on' : ''));
-      if (!locked) kids.push(b('trash', 'Удалить', () => actions.remove(), 'kz-ib-danger'));
-      ctx.replaceChildren(...kids);
-    }
-    ctx.classList.add('is-on');
-    const w = ctx.offsetWidth, hgt = ctx.offsetHeight;
-    let x = r.left + r.width / 2 - R.left - w / 2;
-    let y = r.top - R.top - hgt - 44; // выше ручки поворота
-    if (y < 70) y = r.bottom - R.top + 14;
-    x = Math.max(8, Math.min(R.width - w - 8, x));
-    ctx.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
-  }
-  canvas.onChange(() => {
+  canvas.onChange((what) => {
+    if (what === 'camera' && !empty.hidden) requestAnimationFrame(updateInsets);
     showZoom();
-    drawCtx();
   });
 
   /** На телефоне раскрыть шторку настроек и сфокусировать поле */
@@ -255,51 +311,99 @@ export async function createApp(root, options = {}) {
   }
 
   // ---------- сохранение ----------
-  const autosave = debounce(async () => {
-    if (!S.doc || (!S.doc.elements.length && !Object.keys(S.doc.backgrounds).length)) return (saved.textContent = '');
-    // снимок берём сразу: пока ждём миниатюру, клиент может сменить изделие
-    if (!S.doc.id) S.doc.id = uid('p');
-    const doc = structuredClone(pruneAssets(S.doc)), product = S.product, side = S.ui.side;
-    const mine = () => S.doc.id === doc.id;
-    try {
+  let timer;
+  let revision = 0;
+  let pendingSave = Promise.resolve();
+  const itemId = new URL(location.href).searchParams.get('item');
+
+  function markCurrent(doc) {
+    const url = new URL(location.href);
+    url.searchParams.set('project', doc.id);
+    history.replaceState(history.state, '', url);
+    rememberLast(doc.id);
+  }
+
+  // Сохраняем снимки по порядку, даже когда миниатюра первого ещё рисуется.
+  // Ресурсы истории остаются в живом документе для Undo.
+  function flushSave() {
+    clearTimeout(timer);
+    if (!S.doc) return pendingSave;
+    const untouched = !S.doc.id && !S.doc.elements.length && !Object.keys(S.doc.backgrounds).length && saved.textContent !== 'Сохраняю…';
+    if (untouched) return pendingSave;
+    S.doc.id ||= uid('p');
+    if (itemId) S.doc.draftFor = itemId;
+    const current = S.doc;
+    const doc = pruneAssets(structuredClone(current));
+    const product = S.product, side = S.ui.side, version = revision;
+    const save = async () => {
       const { thumbnail } = await import('../export/export.js');
       const thumb = await thumbnail(doc, product, side).catch(() => null);
       await saveProject(doc, thumb);
-      if (mine()) rememberLast(doc.id);
-      saved.textContent = mine() ? 'Сохранено' : '';
-      saved.title = 'Проект сохранён в этом браузере';
-    } catch (err) {
-      saved.textContent = 'Не сохранено';
-      saved.title = 'Браузер не дал сохранить проект: ' + err.message;
-    }
-  }, 1200);
-
-  // ---------- изделия и проекты ----------
-  async function switchProduct(id) {
-    if (S.product?.id === id) return openPanel(innerWidth < 860 ? null : 'catalog');
-    const p = await loadProduct(id);
-    if (!p) return;
-    autosave.flush();
-    const had = S.doc?.elements.length;
-    store.load(p, createDoc(p));
-    if (had) notify('Предыдущий дизайн сохранён в «Проекты»', 'ok');
-    if (innerWidth < 860) openPanel(null);
+      if (current === S.doc && revision === version) {
+        markCurrent(doc);
+        saved.textContent = 'Сохранено';
+        saved.title = 'Проект сохранён в этом браузере';
+        saved.onclick = null;
+        saved.removeAttribute('tabindex');
+        saved.setAttribute('role', 'status');
+        saved.onkeydown = null;
+      }
+    };
+    pendingSave = pendingSave.catch(() => {}).then(save);
+    pendingSave.catch(() => {
+      if (current !== S.doc || revision !== version) return;
+      saved.textContent = 'Скачать проект';
+      saved.title = 'Автосохранение недоступно. Скачайте редактируемый файл';
+      saved.setAttribute('role', 'button');
+      saved.tabIndex = 0;
+      saved.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); saved.click(); } };
+      saved.onclick = () => download(projectToBlob(current), 'proekt.msuv.json');
+      notify('Не удалось сохранить проект в браузере. Скачайте файл проекта.', 'error');
+    });
+    return pendingSave;
   }
 
-  async function openProject(id, given) {
+  function autosave() {
+    revision++;
+    clearTimeout(timer);
+    timer = setTimeout(flushSave, 450);
+  }
+  app.saveCurrent = flushSave;
+
+  async function switchProduct(id) {
+    if (S.product?.id === id) return openPanel(mobile() ? null : 'catalog');
+    const p = await loadProduct(id);
+    if (!p) return;
+    try { await flushSave(); } catch { return; }
+    const url = new URL(location.href);
+    url.searchParams.set('product', id);
+    for (const key of ['project','color','quantity','size']) url.searchParams.delete(key);
+    history.replaceState(history.state, '', url);
+    store.load(p, createDoc(p));
+    saved.textContent = '';
+    if (mobile()) openPanel(null);
+  }
+
+  async function openProject(id, given, persisted = !given) {
     try {
-      const doc = given || (await loadProject(id));
+      const doc = given || await loadProject(id);
       if (!doc) throw new Error('Проект не найден');
       const p = await loadProduct(doc.productId);
       if (!p) throw new Error('В каталоге нет изделия «' + doc.productId + '»');
-      autosave.flush();
-      await Promise.all([...new Set(doc.elements.filter((e) => e.type === 'text').map((e) => e.font))].map(ensureFont));
+      if (S.doc) await flushSave();
+      await Promise.all(doc.elements.flatMap(e => e.type === 'photoPrint' ? photoFonts(e).map(f => ensureFont(f, e.word + e.caption + e.date, f === 'Dela Gothic One' ? 400 : 700)) : e.type === 'text' ? [ensureFont(e.font, e.text, e.weight)] : []));
       store.load(p, doc);
-      if (doc.id) rememberLast(doc.id);
-      actions.remeasure(doc.elements.filter((e) => e.type === 'text').map((e) => e.id));
-      if (innerWidth < 860) openPanel(null);
+      if (persisted && doc.id) {
+        markCurrent(doc);
+        saved.textContent = 'Сохранено';
+        saved.title = 'Проект сохранён в этом браузере';
+      } else saved.textContent = 'Сохраняю…';
+      await actions.remeasure(doc.elements.filter(e => e.type === 'text' && !e.tbox).map(e => e.id));
+      if (mobile()) openPanel(null);
+      return true;
     } catch (err) {
       notify(err.message, 'error');
+      return false;
     }
   }
 
@@ -317,6 +421,7 @@ export async function createApp(root, options = {}) {
   }
 
   async function openFinish() {
+    await actions.flushMeasurements();
     const m = await import('./finish.js');
     m.openFinish(app);
   }
@@ -326,7 +431,9 @@ export async function createApp(root, options = {}) {
     for (const f of files) {
       if (/\.json$/i.test(f.name)) {
         try {
-          await openProject(null, await projectFromFile(f));
+          const imported = await projectFromFile(f);
+          imported.id = uid('p');
+          if (await openProject(null, imported)) await flushSave();
         } catch (err) {
           notify(err.message, 'error');
         }
@@ -360,7 +467,7 @@ export async function createApp(root, options = {}) {
     addFiles([...e.dataTransfer.files], inside ? p : null);
   });
   document.addEventListener('paste', (e) => {
-    if (!root.isConnected || e.target.closest?.('input, textarea')) return;
+    if (!root.isConnected || root.querySelector('dialog[open]') || e.target.closest?.('input, textarea')) return;
     const imgs = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith('image/'));
     if (imgs.length) {
       e.preventDefault();
@@ -371,7 +478,7 @@ export async function createApp(root, options = {}) {
   // ---------- клавиатура ----------
   root.tabIndex = -1;
   document.addEventListener('keydown', (e) => {
-    if (!root.isConnected || root.querySelector('.kz-modal')) return;
+    if (!root.isConnected || root.querySelector('.kz-modal,dialog[open]')) return;
     const typing = e.target.closest?.('input, textarea, select, [contenteditable]');
     const mod = e.ctrlKey || e.metaKey;
     const k = e.key.toLowerCase();
@@ -381,7 +488,14 @@ export async function createApp(root, options = {}) {
       e.shiftKey ? store.redo() : store.undo();
       return;
     }
-    if (typing) return;
+    if (e.key === 'Escape') {
+      if (typing) { e.target.blur(); return; }
+      if (root.classList.contains('is-preview')) return setPreview(false);
+      if (!addMenu.hidden) { closeAdd(); return addButton.focus(); }
+      if (S.ui.trial) return store.setUI({ trial: null }, 'trial');
+      if (S.ui.panel) { const previous = S.ui.panel; openPanel(null); return toolBtns.find((b) => b.dataset.panel === previous)?.focus(); }
+    }
+    if (typing || root.classList.contains('is-preview')) return;
     if (mod && (k === 'y' || k === 'н')) return e.preventDefault(), store.redo();
     if (mod && (k === 'd' || k === 'в')) return e.preventDefault(), actions.duplicate();
     if (mod && (k === 'c' || k === 'с')) return actions.copy();
@@ -393,6 +507,14 @@ export async function createApp(root, options = {}) {
     if (e.key === 'Enter' && S.ui.crop) return store.setUI({ crop: null }, 'crop');
     const step = e.shiftKey ? 10 : 1;
     const arrows = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] };
+    if (arrows[e.key] && sideTabs.contains(e.target)) {
+      const buttons = [...sideTabs.querySelectorAll('button')];
+      const idx = buttons.indexOf(e.target);
+      const delta = ['ArrowRight', 'ArrowDown'].includes(e.key) ? 1 : -1;
+      buttons[(idx + delta + buttons.length) % buttons.length]?.focus();
+      e.preventDefault();
+      return;
+    }
     if (arrows[e.key] && S.ui.selection.length) {
       e.preventDefault();
       actions.nudge(...arrows[e.key]);
@@ -402,14 +524,16 @@ export async function createApp(root, options = {}) {
 
   // двойной клик: текст → редактирование, картинка → обрезка
   canvas.svg.addEventListener('dblclick', (e) => {
-    const n = e.target.closest('.kz-el');
+    const n = e.target.closest('.kz-el') || document.elementsFromPoint(e.clientX, e.clientY).map((node) => node.closest('.kz-el')).find(Boolean);
     const el = n && store.el(n.dataset.id);
     if (!el || el.locked) return;
+    if (el.type === 'photoPrint') { store.select([el.id]); openPhotoTemplate(app, el.layout, el); }
     if (el.type === 'text') {
       if (innerWidth < 860) props.classList.add('is-expanded');
+      store.select([el.id]);
       app.focusText?.();
     }
-    if (el.type === 'image') store.setUI({ crop: el.id }, 'crop');
+    if (el.type === 'image') { store.select([el.id]); store.setUI({ crop: el.id }, 'crop'); }
   });
 
   // ---------- реакция на изменения ----------
@@ -425,35 +549,47 @@ export async function createApp(root, options = {}) {
     }
     if (S.ui.panel === 'layers' && ['doc', 'selection', 'side', 'load'].includes(what)) panels.render('layers', panelBody);
     if (S.ui.panel === 'catalog' && (what === 'load' || what === 'color')) panels.render('catalog', panelBody);
-    if (what === 'selection') {
+    if (['doc', 'load', 'selection', 'area', 'side'].includes(what)) panels.placements(placementList);
+    if (['load','side','area','selection','mug','doc'].includes(what)) {
       root.classList.toggle('has-selection', S.ui.selection.length > 0);
       if (!S.ui.selection.length) props.classList.remove('is-expanded');
       // на телефоне после добавления элемента шторка инструмента уступает место настройкам
-      if (mobile() && S.ui.selection.length && ['text', 'elements', 'upload', 'templates'].includes(S.ui.panel)) openPanel(null);
+      if (what === 'selection' && mobile() && S.ui.selection.length && ['text', 'elements', 'upload', 'templates'].includes(S.ui.panel)) openPanel(null);
       settle();
     }
-    if (what === 'selection' || what === 'crop') drawCtx();
     if (what === 'load') root.dataset.product = S.product.id;
   });
-  addEventListener('beforeunload', () => autosave.flush());
+  document.addEventListener('visibilitychange', () => { if (document.hidden && saved.textContent === 'Сохраняю…') flushSave(); });
 
   // ---------- старт ----------
   const startId = options.product && products.some((p) => p.id === options.product) ? options.product : null;
-  const last = !startId && lastProjectId();
+  const requested = new URL(location.href).searchParams.get('project');
+  const last = requested || (!startId && !itemId && !options.initialDoc && lastProjectId());
   let restored = false;
   if (last) {
     try {
       const doc = await loadProject(last);
-      if (doc) {
-        await openProject(null, doc);
-        restored = true;
-      }
-    } catch {}
+      if (doc && (!itemId || doc.draftFor === itemId)) restored = await openProject(null, doc, true);
+      else if (requested && !options.initialDoc) notify('Сохранённый проект не найден в этом браузере', 'error');
+    } catch { notify('Не удалось восстановить локальный проект', 'error'); }
+  }
+  if (!restored && options.initialDoc) {
+    const doc = structuredClone(options.initialDoc);
+    doc.id = uid('p');
+    doc.draftFor = itemId;
+    if (options.quantity) doc.order = { ...doc.order, quantity: options.quantity };
+    restored = await openProject(null, doc);
+    if (restored) await flushSave().catch(() => {});
   }
   if (!restored) {
     const p = await loadProduct(startId || products[0].id);
-    store.load(p, createDoc(p));
+    const doc = createDoc(p);
+    if (p.colors?.some(c => c.id === options.color)) doc.color = options.color;
+    if (p.sizes?.includes(options.size)) doc.order.size = options.size;
+    const qty = Number(options.quantity);
+    if (Number.isSafeInteger(qty) && qty > 0) doc.order.quantity = qty;
+    store.load(p, doc);
   }
-  openPanel(mobile() || restored ? null : 'catalog');
+  openPanel(new URLSearchParams(location.search).get('panel') === 'templates' ? 'templates' : null);
   return app;
 }

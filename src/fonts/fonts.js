@@ -17,6 +17,7 @@ export const FONT_CATS = [
 export const FONTS = [
   { family: "Montserrat", slug: 'montserrat', cat: 'sans', variable: true },
   { family: "Roboto", slug: 'roboto', cat: 'sans', variable: true },
+  { family: "Roboto Condensed", slug: 'roboto-condensed', cat: 'sans', variable: true, weightRange: '100 900' },
   { family: "Open Sans", slug: 'open-sans', cat: 'sans', variable: true },
   { family: "Inter", slug: 'inter', cat: 'sans', variable: true },
   { family: "Manrope", slug: 'manrope', cat: 'sans', variable: true },
@@ -85,7 +86,7 @@ const url = (file) => new URL('./' + file, import.meta.url).href;
 function faces(f) {
   const list = [];
   for (const [subset, range] of [['cyrillic', CYR], ['latin', LAT]]) {
-    list.push({ weight: f.variable ? '400 700' : '400', file: `${f.slug}-${subset}-400.woff2`, range });
+    list.push({ weight: f.weightRange || (f.variable ? '400 700' : '400'), file: `${f.slug}-${subset}-400.woff2`, range });
     if (f.bold) list.push({ weight: '700', file: `${f.slug}-${subset}-700.woff2`, range });
   }
   return list;
@@ -116,13 +117,16 @@ async function fileBase64(file) {
     b64cache.set(
       file,
       fetch(url(file))
-        .then((r) => r.arrayBuffer())
+                .then((r) => {
+          if (!r.ok) throw new Error('Не удалось загрузить файл шрифта ' + file);
+          return r.arrayBuffer();
+        })
         .then((buf) => {
           let s = '';
           const bytes = new Uint8Array(buf);
           for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
           return btoa(s);
-        }),
+        }).catch((err) => { b64cache.delete(file); throw err; }),
     );
   }
   return b64cache.get(file);

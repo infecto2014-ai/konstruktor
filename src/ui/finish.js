@@ -4,7 +4,7 @@
 import { h, download } from '../core/util.js';
 import { icon } from './icons.js';
 import { usedAreas, printPNG, areaSVG, mockupPNG, fileBase, feasibleDpi, PRINT_DPI } from '../export/export.js';
-import { estimate, buildFiles, orderSummary, summaryText, submitOrder, CONTACTS } from '../order/order.js';
+import { estimate, estimatePayload, estimateFiles, buildFiles, orderSummary, summaryText, submitOrder, CONTACTS } from '../order/order.js';
 import { projectToBlob } from '../core/storage.js';
 import { renderMug } from '../editor/mug.js';
 
@@ -14,27 +14,40 @@ export function openFinish(app) {
   const { store, notify } = app;
   const { doc, product } = store.state;
   const used = usedAreas(doc, product);
+  const opener = document.activeElement;
+  let working = false;
   const close = () => {
+    if (working) return;
+    opener?.focus();
     overlay.classList.remove('is-open');
     setTimeout(() => overlay.remove(), 200);
     document.removeEventListener('keydown', onKey);
   };
-  const onKey = (e) => e.key === 'Escape' && close();
+  const onKey = (e) => {
+    if (e.key === 'Escape') close();
+    if (e.key !== 'Tab') return;
+    const fields = [...sheet.querySelectorAll('button:not(:disabled),input,select,textarea,a[href]')];
+    if (e.shiftKey && document.activeElement === fields[0]) { e.preventDefault(); fields.at(-1)?.focus(); }
+    if (!e.shiftKey && document.activeElement === fields.at(-1)) { e.preventDefault(); fields[0]?.focus(); }
+  };
   document.addEventListener('keydown', onKey);
 
   /** Кнопка, которая на время работы показывает «Готовлю…» */
   const job = (label, ico, fn, cls = 'kz-btn-ghost') => {
     const b = h('button', { class: 'kz-btn ' + cls, html: icon(ico, 18) + `<span>${label}</span>` });
     b.onclick = async () => {
+      if (working) return;
+      working = true;
       b.disabled = true;
       const old = b.innerHTML;
       b.innerHTML = '<span class="kz-spin"></span><span>Готовлю…</span>';
       try {
         await fn();
       } catch (err) {
-        console.error(err);
+        console.warn(err);
         notify('Не получилось: ' + (err.message || err), 'error');
       } finally {
+        working = false;
         b.disabled = false;
         b.innerHTML = old;
       }
@@ -75,11 +88,13 @@ export function openFinish(app) {
   }
 
   // ---------- заявка ----------
-  const minQty = product.minQty || 1;
+  const colored = doc.color && !['white','black'].includes(doc.color);
+  const minQty = colored && ['tshirt','hoodie','shopper'].includes(product.id)
+    ? (product.id === 'shopper' ? 10 : 5) : product.minQty || 1;
   const form = { quantity: Math.max(minQty, doc.order?.quantity || 1), size: doc.order?.size || product.sizes?.[2] || null, name: '', contact: '', comment: '' };
   const priceBox = h('div', { class: 'kz-price' });
   const drawPrice = () => {
-    const est = estimate(doc, product, form.quantity);
+    const est = app.options.quote ? app.options.quote(estimatePayload(doc, product, form.quantity)) : estimate(doc, product, form.quantity);
     if (!est) {
       priceBox.innerHTML = `<span>Стоимость рассчитает менеджер</span>${product.priceNote ? `<small>${product.priceNote}</small>` : ''}`;
       return;
@@ -87,14 +102,18 @@ export function openFinish(app) {
     priceBox.innerHTML =
       `<ul>${est.lines.map((l) => `<li><span>${l.title}</span><b>${rub(l.price)}</b></li>`).join('')}</ul>` +
       `<div class="kz-price-t"><span>Предварительно, ${est.quantity} шт</span><b>${rub(est.total)}</b></div>` +
-      (est.quantity > form.quantity ? `<small>Минимальный тираж — ${minQty} шт</small>` : '') +
+      (minQty > 1 ? `<small>Минимальный тираж для этого варианта — ${minQty} шт.</small>` : '') +
       `<small>Точную цену подтвердит мастерская после проверки макета</small>`;
   };
   const inp = (k, attrs) => {
     const el = h(attrs.tag || 'input', { class: 'kz-in', ...attrs, tag: null });
     el.value = form[k] ?? '';
     el.addEventListener('input', () => {
-      form[k] = attrs.type === 'number' ? Math.max(1, parseInt(el.value) || 1) : el.value;
+      form[k] = attrs.type === 'number' ? el.valueAsNumber : el.value;
+      if (attrs.type === 'number' && (!Number.isSafeInteger(form[k]) || form[k] < minQty)) {
+        priceBox.textContent = `Укажите целый тираж от ${minQty} шт.`;
+        return;
+      }
       if (k === 'quantity' || k === 'size') {
         store.change((d) => (d.order = { ...(d.order || {}), [k]: form[k] }), { history: false });
         drawPrice();
@@ -114,9 +133,31 @@ export function openFinish(app) {
           return s;
         })())
     : null;
-  const status = h('div', { class: 'kz-order-status' });
+  const status = h('div', { class: 'kz-order-status', role: 'status' });
+  const integrated = typeof app.options.onEstimate === 'function';
+  const addToEstimate = job('Сохранить в смету', 'check', async () => {
+    if (!used.length) throw new Error('Добавьте рисунок, текст или фон зоны');
+    if (!Number.isSafeInteger(form.quantity) || form.quantity < minQty) throw new Error('Проверьте тираж');
+    const fields = sheet.querySelectorAll('input,select');
+    fields.forEach(el => el.disabled = true);
+    try {
+      await app.saveCurrent();
+      const snapshot = structuredClone(doc);
+      snapshot.order = { size: form.size, quantity: form.quantity };
+      const payload = estimatePayload(snapshot, product, form.quantity);
+      payload.files = await estimateFiles(payload, product, title => { status.textContent = 'Подготовка PNG · ' + title; });
+      await app.options.onEstimate(payload);
+      status.textContent = 'Позиция сохранена в смете';
+    } catch (error) {
+      status.textContent = error.message;
+      throw error;
+    } finally {
+      fields.forEach(el => el.disabled = false);
+    }
+  }, 'kz-btn-primary');
   const sendBtn = job('Отправить в мастерскую', 'send', async () => {
     if (!used.length) throw new Error('добавьте дизайн');
+    if (!Number.isSafeInteger(form.quantity) || form.quantity < minQty) throw new Error('Проверьте тираж');
     if (!form.name.trim() || !form.contact.trim()) {
       status.innerHTML = '<p class="kz-err">Укажите имя и телефон или Telegram — чтобы мы могли связаться</p>';
       return;
@@ -132,12 +173,14 @@ export function openFinish(app) {
     for (const f of files) download(f.blob, f.name);
     const text = summaryText(summary);
     download(new Blob([text], { type: 'text/plain;charset=utf-8' }), `${fileBase(product)}_zayavka.txt`);
+    let copied = false;
     try {
       await navigator.clipboard.writeText(text);
+      copied = true;
     } catch {}
     status.replaceChildren(
       h('div', { class: 'kz-ok' },
-        h('b', null, 'Файлы заявки скачаны, текст заявки скопирован'),
+        h('b', null, copied ? 'Файлы скачаны, текст заявки скопирован' : 'Файлы и текст заявки готовы к скачиванию'),
         h('p', null, 'Отправьте их нам удобным способом — и мы подтвердим заказ:'),
         h('div', { class: 'kz-row kz-row-wrap' },
           h('a', { class: 'kz-btn kz-btn-dark', href: CONTACTS.telegram, target: '_blank', rel: 'noopener' }, 'Telegram'),
@@ -158,18 +201,20 @@ export function openFinish(app) {
         h('p', { class: 'kz-note' }, 'Файл можно открыть в конструкторе и продолжить редактирование.'),
         job('Скачать проект', 'download', async () => download(projectToBlob(doc), `${fileBase(product)}.msuv.json`))),
       h('section', { class: 'kz-sec kz-order' },
-        h('h4', null, 'Заявка в мастерскую'),
+        h('h4', null, integrated ? 'Позиция сметы' : 'Заявка в мастерскую'),
         h('div', { class: 'kz-grid2' },
           sizeSel,
           h('label', { class: 'kz-f' }, h('span', { class: 'kz-f-l' }, 'Количество'), inp('quantity', { type: 'number', min: minQty, inputmode: 'numeric' }))),
         priceBox,
+        integrated ? addToEstimate : [
         h('label', { class: 'kz-f' }, h('span', { class: 'kz-f-l' }, 'Имя'), inp('name', { autocomplete: 'name' })),
         h('label', { class: 'kz-f' }, h('span', { class: 'kz-f-l' }, 'Телефон или Telegram'), inp('contact', { autocomplete: 'tel' })),
         h('label', { class: 'kz-f' }, h('span', { class: 'kz-f-l' }, 'Комментарий'), inp('comment', { tag: 'textarea', rows: 2 })),
-        sendBtn,
+        sendBtn],
         status)));
   const overlay = h('div', { class: 'kz-modal', onclick: (e) => e.target === overlay && close() }, sheet);
   app.root.append(overlay);
   drawPrice();
+  sheet.querySelector('button').focus();
   requestAnimationFrame(() => overlay.classList.add('is-open'));
 }

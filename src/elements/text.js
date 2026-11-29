@@ -147,7 +147,7 @@ export function textMarkup(e) {
   const lines = String(e.text || ' ').split('\n');
   const curve = curveOf(e);
   const tb = e.tbox;
-  const shift = tb ? ` transform="translate(${round(-tb.x - tb.w / 2, 3)} ${round(-tb.y - tb.h / 2, 3)})"` : '';
+  const shift = tb ? ` transform="scale(${e.stretchX || 1} 1) translate(${round(-tb.x - tb.w / 2, 3)} ${round(-tb.y - tb.h / 2, 3)})"` : '';
   const pathId = 'kzc-' + e.id;
   let defs = '';
   if (curve) {

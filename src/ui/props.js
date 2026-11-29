@@ -1,19 +1,22 @@
 // Правая панель: настройки выбранного элемента или области печати.
 
 import { h, uid, round } from '../core/util.js';
+import { bounds, comparisonSizes, dimensions, cm } from '../editor/geometry.js';
 import { icon } from './icons.js';
 import { createBinder, field, num, range, color, seg, iconBtn } from './controls.js';
 import { FONTS, FONT_CATS, ensureFont, fontStack } from '../fonts/fonts.js';
 import { PT_MM } from '../elements/text.js';
 import { imageDpi, dpiVerdict, imageProcessors, ACCEPT, IMAGE_FILTERS } from '../elements/image.js';
 import { MASKS, LIBRARY, shapePath } from '../elements/library.js';
+import { openPhotoTemplate } from './photo-template.js';
+import { photoTemplateDpi } from '../elements/photo-template.js';
 import { TYPE_TITLES } from '../elements/index.js';
 
 export function createProps(app, root) {
   const { store, actions } = app;
   const S = store.state;
   let binder = createBinder();
-  let key = '';
+  let key = '', previousElement = null;
 
   const one = () => store.selected()[0];
 
@@ -42,30 +45,13 @@ export function createProps(app, root) {
     const a = store.area();
     if (!a) return [];
     const bgKey = side.id + ':' + a.id;
-    const trim = a.bleed ? `${a.w - 2 * a.bleed} × ${a.h - 2 * a.bleed} мм (+${a.bleed} мм вылеты)` : `${a.w} × ${a.h} мм`;
     const out = [
-      section(null,
-        h('div', { class: 'kz-area-card' },
-          h('span', { class: 'kz-area-dot' }),
-          h('div', null, h('b', null, a.title), h('small', null, side.title === a.title || S.product.sides.length === 1 ? trim : `${side.title} · ${trim}`)))),
+      section('Область печати', h('strong', null, a.title + ' · ' + dimensions(a)),
+        h('p', { class: 'kz-note' }, a.bleed ? `Вылет по краям · ${cm(a.bleed)} см` :
+          S.product.preview?.type === 'mug' ? 'Штриховка обозначает поля у ручки. Разместите рисунок внутри рамки.' : 'Рамка на изделии показывает границу печати.'),
+        S.product.measurementNote ? h('p', { class: 'kz-note' }, S.product.measurementNote) : null),
+      section('Фон области', color(binder, { get: () => S.doc.backgrounds[bgKey] || 'none', set: (v) => actions.setBackground(v === 'none' ? null : v), allowNone: true, gesture: gest }))
     ];
-    if (side.areas.length > 1) {
-      out.push(section('Область печати', h('div', { class: 'kz-chips' }, side.areas.map((x) =>
-        h('button', { class: 'kz-chip' + (x.id === a.id ? ' is-on' : ''), onclick: () => store.setUI({ area: x.id, selection: [] }, 'area') }, x.title)))));
-    }
-    out.push(section('Фон области', color(binder, { get: () => S.doc.backgrounds[bgKey] || 'none', set: (v) => actions.setBackground(v === 'none' ? null : v), allowNone: true, gesture: gest })));
-    if (S.product.colors) {
-      out.push(section('Цвет изделия', h('div', { class: 'kz-swatches' }, S.product.colors.map((c) =>
-        h('button', { class: 'kz-swatch' + (c.id === S.doc.color ? ' is-on' : ''), style: `--sw:${c.hex}`, title: c.name, 'aria-label': c.name, onclick: () => actions.setColor(c.id) })))));
-    }
-    out.push(section('С чего начать',
-      h('div', { class: 'kz-start' },
-        h('button', { class: 'kz-start-b', onclick: () => app.pickFile(), html: icon('image', 22) + '<span>Добавить фото</span>' }),
-        h('button', { class: 'kz-start-b', onclick: () => actions.addText(), html: icon('text', 22) + '<span>Добавить текст</span>' }),
-        h('button', { class: 'kz-start-b', onclick: () => app.openPanel('shapes'), html: icon('shapes', 22) + '<span>Фигуры</span>' })),
-      h('p', { class: 'kz-note' }, a.bleed
-        ? 'Пунктир — линия реза. Важные элементы держите внутри внутренней рамки, фон тяните до внешнего края.'
-        : 'Всё, что выходит за пунктирную рамку, не будет напечатано.')));
     return out;
   }
 
@@ -93,32 +79,66 @@ export function createProps(app, root) {
         single ? iconBtn('flipV', 'Отразить по вертикали', () => actions.set({ flipY: !e.flipY })) : null,
         sel.length > 1 ? iconBtn(grouped ? 'ungroup' : 'group', grouped ? 'Разгруппировать' : 'Сгруппировать (Ctrl+G)', () => (grouped ? actions.ungroup() : actions.group())) : null,
         single ? iconBtn('fit', 'Вписать в область печати', () => actions.fitToArea()) : null));
-    if (!single) return [head, arrange];
-    const el = () => one() || e;
-    const ratio = e.type !== 'shape';
-    const geo = section('Размер и положение',
+    const box = () => bounds(store.selected());
+    const area = store.area();
+    const sizeInput = (axis) => num(binder, {
+      get: () => box()[axis] / 10, min: .01, step: .1, unit: 'см', digits: 2,
+      set: (v) => {
+        if (locked) return;
+        const k = v * 10 / box()[axis];
+        if (S.ui.keepRatio || !single || e.rotation) return actions.resize(k);
+        const target = Math.min(v * 10, area[axis]);
+        const coord = axis === 'w' ? 'x' : 'y';
+        const props = { [axis]: target, [coord]: Math.min(area[axis] - target / 2, Math.max(target / 2, e[coord])) };
+        if (e.type === 'text') {
+          const factor = target / e[axis];
+          if (axis === 'w') props.stretchX = (e.stretchX || 1) * factor;
+          else Object.assign(props, { size: e.size * factor, stretchX: (e.stretchX || 1) / factor });
+        }
+        actions.set(props);
+      },
+    });
+    const ratio = h('input', { type: 'checkbox', checked: S.ui.keepRatio, onchange: () => store.setUI({ keepRatio: ratio.checked }) });
+    const smaller = h('button', { class: 'kz-chip' }, 'Меньше');
+    const larger = h('button', { class: 'kz-chip' }, 'Больше');
+    const message = h('p', { class: 'kz-note', 'aria-live': 'polite' });
+    const accept = h('button', { class: 'kz-btn kz-btn-primary', onclick: () => actions.acceptSize() }, 'Применить размер');
+    const cancel = h('button', { class: 'kz-btn kz-btn-ghost', onclick: () => store.setUI({ trial: null }, 'trial') }, 'Отменить примерку');
+    binder.add(() => {
+      const original = box(), trial = S.ui.trial && bounds(S.ui.trial);
+      const k = trial ? trial.w / original.w : 1;
+      const formats = comparisonSizes(original, area);
+      const prev = formats.filter((f) => f.k < k - .001).at(-1);
+      const next = formats.find((f) => f.k > k + .001);
+      for (const [btn, candidate, label] of [[smaller, prev, 'Меньше'], [larger, next, 'Больше']]) {
+        btn.disabled = !candidate || locked;
+        btn.textContent = candidate ? label + ' · ' + candidate.name + ' · ' + dimensions(candidate) : label;
+        btn.onclick = candidate ? () => actions.resize(candidate.k, true) : null;
+      }
+      accept.hidden = cancel.hidden = !trial;
+      root.classList.toggle('is-comparing', !!trial);
+      message.textContent = [
+        trial && `Сейчас ${dimensions(original)}. Примерка ${dimensions(trial)}.`,
+        !next && `Максимум для зоны «${area.title}» · ${dimensions(area)}.`,
+        !prev && 'Меньшего печатного формата для этой зоны нет.',
+      ].filter(Boolean).join(' ');
+    });
+    const geo = section('Размер',
+      h('div', { class: 'kz-grid2' }, field('Ширина', sizeInput('w')), field('Высота', sizeInput('h'))),
+      single && !e.rotation ? h('label', { class: 'kz-ratio' }, ratio, ' Сохранять пропорции') : null,
+      h('div', { class: 'kz-compare' }, smaller, larger, message, accept, cancel));
+    const position = section('Положение',
       h('div', { class: 'kz-grid2' },
-        field('X', num(binder, { get: () => el().x, set: (v) => actions.set({ x: v }), unit: 'мм' })),
-        field('Y', num(binder, { get: () => el().y, set: (v) => actions.set({ y: v }), unit: 'мм' })),
-        field('Ширина', num(binder, { get: () => el().w, min: 1, unit: 'мм', set: (v) => resizeTo(v, null, ratio) })),
-        field('Высота', num(binder, { get: () => el().h, min: 1, unit: 'мм', set: (v) => resizeTo(null, v, ratio) })),
-      ),
-      field('Поворот', range(binder, { get: () => round(el().rotation || 0, 0), set: setter('rotation'), min: -180, max: 180, step: 1, fmt: (v) => v + '°', gesture: gest })),
-      field('Прозрачность', range(binder, { get: () => round((el().opacity ?? 1) * 100, 0), set: setter('opacity', (v) => v / 100), min: 5, max: 100, step: 1, fmt: (v) => v + '%', gesture: gest })));
-    return [head, geo, arrange];
-  }
-
-  function resizeTo(w, hh, keep) {
-    const e = one();
-    if (!e) return;
-    let nw = w ?? e.w, nh = hh ?? e.h;
-    if (keep) {
-      const k = w != null ? w / e.w : hh / e.h;
-      nw = e.w * k;
-      nh = e.h * k;
-      if (e.type === 'text') return actions.set({ size: e.size * k, w: nw, h: nh, strokeWidth: (e.strokeWidth || 0) * k });
-    }
-    actions.set({ w: nw, h: e.kind === 'line' ? e.h : nh });
+        ...[['x', 'Центр X'], ['y', 'Центр Y']].map(([axis, title]) =>
+          field(title, num(binder, { get: () => (box()[axis] + box()[axis + '2']) / 20,
+            set: (v) => actions.moveTo(axis, v * 10), step: .1, unit: 'см' })))),
+      single ? field('Поворот', range(binder, { get: () => round(e.rotation || 0, 0), set: setter('rotation'), min: -180, max: 180, step: 1, fmt: (v) => v + '°', gesture: gest })) : null);
+    if (single) arrange.append(field('Прозрачность', range(binder, { get: () => round((e.opacity ?? 1) * 100, 0), set: setter('opacity', (v) => v / 100), min: 0, max: 100, step: 1, fmt: (v) => v + '%', gesture: gest })));
+    const name = h('input', { class: 'kz-in', type: 'text', maxlength: 52, value: e.placementName || '', placeholder: 'Например, знак клуба', 'aria-label': 'Имя нанесения' });
+    const placement = section('Нанесение', field('Имя нанесения', name),
+      h('button', { class: 'kz-btn kz-btn-ghost', disabled: locked, onclick: () => actions.separatePlacement(name.value) }, 'Отдельное нанесение'),
+      h('p', { class: 'kz-note' }, 'Выделенные слои образуют отдельное нанесение в смете.'));
+    return [head, geo, position, arrange, placement];
   }
 
   // ---------- текст ----------
@@ -136,7 +156,7 @@ export function createProps(app, root) {
     // кнопка шрифта показывает его название его же начертанием, по клику — визуальный список
     const fontBtn = h('button', { class: 'kz-fontbtn', 'aria-haspopup': 'listbox', onclick: () => toggleFonts() });
     binder.add(() => {
-      fontBtn.innerHTML = `<span style="font-family:${fontStack(e().font)}">${e().font}</span>${icon('down', 16)}`;
+      fontBtn.innerHTML = `<span style="font-family:${fontStack(e().font)}">${e().font}</span>${icon('chevronDown', 16)}`;
       ensureFont(e().font, e().font);
     });
     const fontList = h('div', { class: 'kz-fontlist', hidden: true, role: 'listbox', 'aria-label': 'Шрифты' });
@@ -207,9 +227,15 @@ export function createProps(app, root) {
   function imageView() {
     const e = () => one();
     const q = h('div', { class: 'kz-dpi' });
+    const suggested = h('button', { class: 'kz-btn kz-btn-ghost' });
     binder.add(() => {
       const d = imageDpi(e(), S.doc.assets);
       const v = dpiVerdict(d);
+      const img = e(), asset = S.doc.assets[img.asset], crop = img.crop || asset;
+      const k = Math.min(crop.w / img.w, crop.h / img.h) * 25.4 / 300;
+      suggested.hidden = d >= 300 || img.locked;
+      suggested.textContent = `Для 300 dpi · ${cm(img.w * k)} см по ширине`;
+      suggested.onclick = () => actions.resize(k);
       q.className = 'kz-dpi is-' + v.level;
       q.innerHTML = `<b>${d} dpi</b><span>${v.text}</span>`;
     });
@@ -249,7 +275,7 @@ export function createProps(app, root) {
         return b;
       }));
     return [
-      section('Качество печати', q),
+      section('Качество печати', q, suggested),
       section('Форма фото', masks,
         field('Рамка', range(binder, { get: () => round(e().border?.width || 0, 1), set: (v, g2) => actions.set({ border: v ? { color: e().border?.color || '#ffffff', width: v } : null }, { merge: g2 }), min: 0, max: 15, step: 0.5, fmt: (v) => (v ? v + ' мм' : 'нет'), gesture: gest })),
         color(binder, { get: () => e().border?.color || 'none', set: (v, g2) => actions.set({ border: { width: e().border?.width || 3, color: v } }, { merge: g2 }), gesture: gest })),
@@ -286,10 +312,53 @@ export function createProps(app, root) {
       kids = common(sel);
       if (sel.length === 1) {
         const t = sel[0].type;
-        kids.splice(1, 0, ...(t === 'text' ? textView() : t === 'image' ? imageView() : shapeView()));
+        if (t === 'photoPrint') {
+          const edit = h('button', { type: 'button', class: 'kz-btn kz-btn-ghost', disabled: sel[0].locked,
+            onclick: () => openPhotoTemplate(app, one().layout, one()) }, 'Редактировать фотопринт');
+          kids.splice(1, 0, edit);
+          const quality = h('p', { class: 'kz-note' });
+          binder.add(() => {
+            const dpi = photoTemplateDpi(one(), S.doc.assets);
+            quality.textContent = 'Наименьшее разрешение кадра при этом размере — ' + dpi + ' dpi. ' + dpiVerdict(dpi).text;
+          });
+          kids.push(section('Качество печати', quality));
+        } else kids.push(...(t === 'text' ? textView() : t === 'image' ? imageView() : shapeView()));
+      }
+    }
+    if (sel.length) {
+      const categories = new Map();
+      for (const item of kids.filter((node) => node.tagName === 'SECTION')) {
+        const title = item.querySelector('h4')?.textContent || '';
+        const name = title === 'Размер' || title === 'Качество печати' ? 'Размер'
+          : ['Положение', 'Расположение', 'Нанесение'].includes(title) ? 'Положение'
+          : ['Заливка', 'Контур', 'Линия', 'Скругление', 'Лучей', 'Углов'].includes(title) ? 'Цвет'
+          : sel[0].type === 'text' ? 'Текст' : 'Фото';
+        item.dataset.task = name;
+        categories.set(name, true);
+      }
+      const tabs = h('div', { class: 'kz-task-tabs', 'aria-label': 'Настройка объекта' });
+      const choose = (name) => {
+        root.dataset.task = name;
+        for (const btn of tabs.children) btn.setAttribute('aria-pressed', String(btn.textContent === name));
+        for (const item of kids.filter((node) => node.dataset.task)) item.classList.toggle('task-current', item.dataset.task === name);
+      };
+      for (const name of categories.keys()) {
+        tabs.append(h('button', { class: 'kz-chip', onclick: () => choose(name) }, name));
+      }
+      choose(categories.has(root.dataset.task) ? root.dataset.task : sel[0].type === 'text' && sel.length === 1 ? 'Текст' : 'Размер');
+      kids.splice(1, 0, tabs);
+      if (app.focusText) {
+        const focus = app.focusText;
+        app.focusText = () => { choose('Текст'); focus(); };
       }
     }
     root.replaceChildren(...kids);
+    binder.add(() => {
+      const locked = sel.some((e) => e.locked);
+      for (const section of root.querySelectorAll('.kz-sec')) {
+        section.inert = locked || Boolean(S.ui.trial && !section.querySelector('.kz-compare'));
+      }
+    });
     binder.sync();
     root.classList.toggle('has-selection', sel.length > 0);
   }
@@ -297,8 +366,9 @@ export function createProps(app, root) {
   store.subscribe((what) => {
     if (!S.product) return;
     const sel = store.selected();
-    const k = [S.ui.side, S.ui.area, S.doc.color, sel.map((e) => e.id + e.type + (e.kind || '') + !!e.locked + (e.group || '')).join()].join('|');
-    if (k !== key || what === 'load') {
+    const k = [S.ui.side, S.ui.area, S.doc.color, sel.map((e) => e.id + e.type + (e.kind || '') + (e.asset || '') + !!e.locked + (e.group || '')).join()].join('|');
+    if (k !== key || previousElement !== sel[0] || what === 'load') {
+      previousElement = sel[0];
       key = k;
       render();
     } else binder.sync();

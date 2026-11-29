@@ -46,29 +46,22 @@ export async function renderMug(doc, product, { view = 'right', hot = true, scal
     const fx = (mirror ? body.width - f.x - f.w : f.x) * scale;
     const fw = f.w * scale, fy = f.y * scale, fh = f.h * scale;
     const R = pv.diameter / 2;
-    const C = Math.PI * pv.diameter;
+    const C = pv.circumference;
     // центр видимой стороны: ручка смотрит вбок → центр в четверти окружности от неё
     const center = pv.handleAt + (mirror ? C / 4 : -C / 4);
     const areaTop = pv.areaTop ?? (pv.height - area.h) / 2; // мм от верхнего края кружки
     const dy = fy + (areaTop / pv.height) * fh, dh = (area.h / pv.height) * fh;
-    for (let px = 0; px < fw; px++) {
-      const xr = ((px + 0.5) / fw) * 2 - 1; // -1..1 по ширине кружки
-      const s = center + Math.asin(xr) * R; // мм по окружности
-      let u = (((s - pv.areaOffset) % C) + C) % C;
-      if (u > area.w) continue;
-      // к краям одна полоска экрана покрывает больше мм развёртки — берём шире
-      const span = Math.max(1, (R / Math.sqrt(Math.max(0.02, 1 - xr * xr))) * (2 / fw) * PX_PER_MM);
-      g.drawImage(src, Math.min(src.width - 1, u * PX_PER_MM), 0, Math.min(span, src.width - u * PX_PER_MM), src.height, fx + px, dy, 1.3, dh);
+    // Полосы печати идут слева направо в обоих ракурсах. Только заготовка отражается.
+    g.globalCompositeOperation = 'multiply';
+    for (let px = 0; px < Math.ceil(fw); px++) {
+      const edge = Math.min(fw, px + 1);
+      const angle = Math.asin((px + edge) / fw - 1);
+      const u = ((center + angle * R - pv.areaOffset) % C + C) % C;
+      if (u >= area.w) continue;
+      const span = R * (Math.asin(Math.min(1, 2 * edge / fw - 1)) - Math.asin(2 * px / fw - 1));
+      const sw = Math.min(Math.max(1, span * PX_PER_MM), (area.w - u) * PX_PER_MM);
+      g.drawImage(src, u * PX_PER_MM, 0, sw, src.height, fx + px, dy, edge - px, dh);
     }
-    // лёгкое затенение боков цилиндра
-    const sh = g.createLinearGradient(fx, 0, fx + fw, 0);
-    sh.addColorStop(0, 'rgba(0,0,0,.22)');
-    sh.addColorStop(0.18, 'rgba(0,0,0,0)');
-    sh.addColorStop(0.82, 'rgba(0,0,0,0)');
-    sh.addColorStop(1, 'rgba(0,0,0,.22)');
-    g.fillStyle = sh;
-    g.globalCompositeOperation = 'source-atop';
-    g.fillRect(fx, dy, fw, dh);
     g.globalCompositeOperation = 'source-over';
   }
 

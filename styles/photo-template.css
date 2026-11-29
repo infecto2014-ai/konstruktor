@@ -1,0 +1,69 @@
+/* Диалог находится внутри .kz, а его фон и фокус ограничены нативным dialog. */
+.kz .kz-photo-dialog {
+  width: min(1020px, calc(100% - 36px));
+  height: min(790px, calc(100dvh - 42px));
+  max-width: none;
+  max-height: none;
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 22px;
+  overflow: hidden;
+  background: var(--paper);
+  color: var(--ink);
+  font: 400 14px/1.45 var(--font);
+  box-shadow: 0 20px 72px #10101038;
+}
+.kz .kz-photo-dialog::backdrop { background: #10101085; }
+.kz-photo-shell { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; height: 100%; }
+.kz-photo-shell > header { padding: 18px 22px 16px; border-bottom: 1px solid var(--line); }
+.kz .kz-photo-shell h2 { margin: 0; font: 540 clamp(24px, 3vw, 32px)/1.12 'Merch Oswald', sans-serif; }
+.kz-photo-content { display: grid; grid-template-columns: minmax(0, 1fr) minmax(330px, 43%); min-height: 0; }
+.kz-photo-preview { position: relative; min-width: 0; min-height: 0; display: grid; place-items: center; padding: clamp(16px, 4vw, 52px); background: var(--photo-paper, #f5f5f2); }
+.kz-photo-preview > svg { display: block; width: 100%; height: 100%; min-height: 0; overflow: visible; }
+.kz-photo-example { position: absolute; left: 50%; bottom: 5px; translate: -50% 0; max-width: 100%; color: #fff; background: #171717df; border-radius: 5px; padding: 2px 8px; font-size: 11px; white-space: nowrap; }
+.kz-photo-scroll { overflow-y: auto; overscroll-behavior: contain; padding: 18px 20px 28px; border-left: 1px solid var(--line); scrollbar-width: thin; }
+.kz-photo-fields { display: grid; gap: 14px; padding: 0; margin: 0; border: 0; min-width: 0; }
+.kz-photo-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: 10px 12px; }
+.kz-photo-field { display: grid; gap: 4px; min-width: 0; font-size: 13px; font-weight: 550; }
+.kz-photo-field :is(input,select) { width: 100%; min-width: 0; height: 42px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 9px; color: var(--ink); background: var(--card); font: inherit; font-size: 14px; }
+.kz-photo-field input[type=color] { padding: 5px; }
+.kz-photo-heading { display: flex; justify-content: space-between; align-items: center; padding-top: 14px; border-top: 1px solid var(--line); }
+.kz-photo-count,.kz-photo-status { color: var(--muted); }
+.kz-photo-frames { display: flex; min-width: 0; gap: 6px; overflow-x: auto; padding: 3px 2px 7px; overscroll-behavior-x: contain; }
+.kz-photo-frame {
+  flex: 0 0 70px; display: flex; flex-direction: column; align-items: stretch; gap: 4px; min-width: 0;
+  padding: 4px; border: 1px solid var(--line); border-radius: 9px; color: var(--ink); background: var(--card);
+}
+.kz-photo-frame[aria-pressed=true] { border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink); }
+.kz-photo-frame img,.kz-photo-plus { width: 100%; height: 46px; border-radius: 4px; background: var(--paper-2); }
+.kz-photo-frame img { object-fit: cover; }
+.kz-photo-plus { display: grid; place-items: center; font-size: 23px; }
+.kz-photo-frame small { font-size: 11px; overflow-wrap: anywhere; }
+.kz-photo-current { overflow-wrap: anywhere; }
+.kz-photo-picks { display: flex; flex-wrap: wrap; gap: 6px; }
+.kz-photo-fields .kz-btn { justify-self: start; min-height: 40px; white-space: normal; text-align: center; }
+.kz-photo-crop { display: grid; gap: 8px; }
+.kz-photo-slider { display: grid; grid-template-columns: minmax(0,1fr) minmax(50px,1.1fr) 40px; align-items: center; gap: 8px; min-height: 36px; font-size: 13px; }
+.kz-photo-slider input { accent-color: var(--ink); width: 100%; }
+.kz-photo-slider output { text-align: right; font-variant-numeric: tabular-nums; }
+.kz-photo-footer { display: grid; grid-template-columns: minmax(0,1fr) auto auto; align-items: center; gap: 10px; padding: 12px 18px; border-top: 1px solid var(--line); background: var(--paper); }
+.kz-photo-status { margin: 0; font-size: 13px; overflow-wrap: anywhere; max-height: 4.5em; overflow: auto; }
+
+@media (max-width: 680px) {
+  .kz .kz-photo-dialog { inset: var(--photo-top, 0px) 0 auto; margin: 0; width: 100%; height: min(100dvh, var(--photo-height, 100dvh)); border: 0; border-radius: 0; }
+  .kz-photo-shell > header { padding: 12px 14px; }
+  .kz-photo-content { grid-template-columns: 1fr; grid-template-rows: minmax(68px, 26%) minmax(0,1fr); }
+  .kz-photo-preview { padding: 10px 24px; }
+  .kz-photo-scroll { border-left: 0; border-top: 1px solid var(--line); padding: 12px 14px 24px; }
+  .kz-photo-field :is(input,select) { height: 44px; font-size: 16px; }
+  .kz-photo-grid { gap: 9px; }
+  .kz-photo-fields .kz-btn,.kz-photo-footer .kz-btn,.kz-photo-slider { min-height: 44px; }
+  .kz-photo-footer { grid-template-columns: 1fr 1fr; gap: 6px; padding: 8px 12px max(10px, env(safe-area-inset-bottom)); }
+  .kz-photo-status { grid-column: 1 / -1; }
+  .kz-photo-status:empty { display: none; }
+}
+
+.kz-photo-field input[aria-invalid=true] { border-color: #9d3529; }
+.kz-code-error { color: #8a2c20; font-weight: 450; }
+.kz-code-error:empty { display: none; }

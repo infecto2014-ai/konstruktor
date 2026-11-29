@@ -2,6 +2,7 @@
 // к центру, масштаб за углы и стороны, поворот, обрезка картинки.
 
 import { clamp, rot, elementAABB, unionBox, uid } from '../core/util.js';
+import { scaled } from './geometry.js';
 import { applyCrop } from '../elements/image.js';
 
 // прямые линии: высота — это только зона захвата, при масштабе не меняется
@@ -15,7 +16,7 @@ export function attachInteraction(store, canvas, { onRemeasure }) {
   /** Выделить элемент вместе с его группой */
   function withGroup(e) {
     if (!e.group) return [e.id];
-    return store.state.doc.elements.filter((x) => x.group === e.group).map((x) => x.id);
+    return store.state.doc.elements.filter((x) => x.group === e.group && x.side === e.side && x.area === e.area && !x.hidden).map((x) => x.id);
   }
 
   // --- камера: перетаскивание пустого места, щипок двумя пальцами, колесо ---
@@ -55,6 +56,7 @@ export function attachInteraction(store, canvas, { onRemeasure }) {
     if (ev.button === 1 || spaceDown) return startPan(ev, false);
     if (ev.button > 0) return;
     const { ui } = store.state;
+    if (ui.trial) return;
     const t = ev.target;
     const hEl = t.closest('[data-h]');
     const cEl = t.closest('[data-crop]');
@@ -161,14 +163,14 @@ export function attachInteraction(store, canvas, { onRemeasure }) {
       if (Math.abs(cx - a.w / 2) < tol) (dx += a.w / 2 - cx), (sx = true);
       if (Math.abs(cy - a.h / 2) < tol) (dy += a.h / 2 - cy), (sy = true);
     }
-    canvas.showSnap(g.areaId, sx, sy);
+    canvas.showSnap(g.areaId, true, sy, Math.max(0, b.y + dy));
     store.change(
       () => {
         for (const e0 of g.start) {
           const e = store.el(e0.id);
           // центр не уводим за пределы области печати
-          e.x = clamp(e0.x + dx, 0, a.w);
-          e.y = clamp(e0.y + dy, 0, a.h);
+          e.x = e0.x + clamp(dx, -g.box.x, a.w - g.box.x2);
+          e.y = e0.y + clamp(dy, -g.box.y, a.h - g.box.y2);
         }
       },
       { merge: g.id },
@@ -185,7 +187,7 @@ export function attachInteraction(store, canvas, { onRemeasure }) {
     const ax = (-hx * e0.w) / 2, ay = (-hy * e0.h) / 2; // противоположный угол
     let w = e0.w, h = e0.h;
     const corner = hx && hy;
-    const free = e0.type === 'shape' && e0.kind !== 'line' && (!corner || ev.shiftKey);
+    const free = !FLAT.has(e0.kind) && (!store.state.ui.keepRatio || (ev.shiftKey && e0.type === 'shape'));
     if (corner && !free) {
       const dxv = hx * e0.w, dyv = hy * e0.h;
       const k = Math.max(((lp.x - ax) * dxv + (lp.y - ay) * dyv) / (dxv * dxv + dyv * dyv), 2 / Math.min(e0.w, e0.h));
@@ -194,8 +196,16 @@ export function attachInteraction(store, canvas, { onRemeasure }) {
     } else {
       if (hx) w = Math.max(2, (lp.x - ax) * hx);
       if (hy) h = Math.max(2, (lp.y - ay) * hy);
+      if (!free && !FLAT.has(e0.kind)) {
+        if (hx) h = w * e0.h / e0.w;
+        else w = h * e0.w / e0.h;
+      }
       if (FLAT.has(e0.kind)) h = e0.h;
     }
+    const area = store.area(), box = elementAABB({ ...e0, w, h });
+    const cap = Math.min(1, area.w / (box.x2 - box.x), area.h / (box.y2 - box.y));
+    w *= cap;
+    h *= cap;
     const lc = { x: ax + (hx ? (hx * w) / 2 : 0), y: ay + (hy ? (hy * h) / 2 : 0) };
     if (!hx) lc.x = 0;
     if (!hy) lc.y = 0;
@@ -203,16 +213,13 @@ export function attachInteraction(store, canvas, { onRemeasure }) {
     store.change(
       () => {
         const e = store.el(e0.id);
-        const k = w / e0.w;
-        Object.assign(e, { w, h, x: e0.x + c.x, y: e0.y + c.y });
-        if (e.type === 'text') {
-          e.size = e0.size * k;
-          if (e0.lineW) e.lineW = e0.lineW * k; // радиус дуги растёт вместе с текстом
-          if (e0.shadow) e.shadow = { ...e0.shadow, dx: e0.shadow.dx * k, dy: e0.shadow.dy * k };
-          e.strokeWidth = (e0.strokeWidth || 0) * k;
-          if (e0.tbox) e.tbox = { x: e0.tbox.x * k, y: e0.tbox.y * k, w: e0.tbox.w * k, h: e0.tbox.h * k };
-        }
-        if (e.type === 'shape' && corner && !free) e.strokeWidth = (e0.strokeWidth || 0) * k;
+        const k = h / e0.h;
+        const next = scaled(e0, k);
+        if (e.type === 'text') next.stretchX = (e0.stretchX || 1) * w / (e0.w * k);
+        const halfW = (box.x2 - box.x) * cap / 2, halfH = (box.y2 - box.y) * cap / 2;
+        Object.assign(e, next, { w, h,
+          x: clamp(e0.x + c.x, halfW, area.w - halfW),
+          y: clamp(e0.y + c.y, halfH, area.h - halfH) });
       },
       { merge: g.id },
     );
@@ -223,23 +230,12 @@ export function attachInteraction(store, canvas, { onRemeasure }) {
     if (!hx || !hy) return;
     const ax = hx > 0 ? b.x : b.x2, ay = hy > 0 ? b.y : b.y2;
     const dxv = (b.x2 - b.x) * hx, dyv = (b.y2 - b.y) * hy;
-    const k = Math.max(((p.x - ax) * dxv + (p.y - ay) * dyv) / (dxv * dxv + dyv * dyv), 0.05);
-    store.change(
-      () => {
-        for (const e0 of g.start) {
-          const e = store.el(e0.id);
-          Object.assign(e, { x: ax + (e0.x - ax) * k, y: ay + (e0.y - ay) * k, w: e0.w * k, h: FLAT.has(e0.kind) ? e0.h : e0.h * k });
-          if (e.type === 'text') {
-            e.size = e0.size * k;
-            if (e0.lineW) e.lineW = e0.lineW * k; // радиус дуги растёт вместе с текстом
-            if (e0.shadow) e.shadow = { ...e0.shadow, dx: e0.shadow.dx * k, dy: e0.shadow.dy * k };
-            e.strokeWidth = (e0.strokeWidth || 0) * k;
-            if (e0.tbox) e.tbox = { x: e0.tbox.x * k, y: e0.tbox.y * k, w: e0.tbox.w * k, h: e0.tbox.h * k };
-          }
-        }
-      },
-      { merge: g.id },
-    );
+    const area = store.area();
+    const limit = Math.min((hx > 0 ? area.w - ax : ax) / Math.abs(dxv), (hy > 0 ? area.h - ay : ay) / Math.abs(dyv));
+    const k = clamp(((p.x - ax) * dxv + (p.y - ay) * dyv) / (dxv * dxv + dyv * dyv), .01, Math.max(.01, limit));
+    store.change(() => {
+      for (const e of g.start) Object.assign(store.el(e.id), scaled(e, k), { x: ax + (e.x - ax) * k, y: ay + (e.y - ay) * k });
+    }, { merge: g.id });
   }
 
   // --- поворот ---
@@ -277,12 +273,12 @@ export function attachInteraction(store, canvas, { onRemeasure }) {
     const fx = e0.flipX ? -1 : 1, fy = e0.flipY ? -1 : 1;
     const lp = rot(p.x - g.p0.x, p.y - g.p0.y, -(e0.rotation || 0));
     const dx = lp.x * fx, dy = lp.y * fy;
-    const k = e0.w / e0.crop.w;
+    const k = e0.w / e0.crop.w, ky = e0.h / e0.crop.h;
     let c;
     if (g.handle === 'pan') {
       c = { ...e0.crop };
       c.x = clamp(e0.crop.x - dx / k, 0, as.w - c.w);
-      c.y = clamp(e0.crop.y - dy / k, 0, as.h - c.h);
+      c.y = clamp(e0.crop.y - dy / ky, 0, as.h - c.h);
       store.change(() => (store.el(e0.id).crop = c), { merge: g.id, what: 'doc' });
       return;
     }
@@ -290,14 +286,14 @@ export function attachInteraction(store, canvas, { onRemeasure }) {
     c = applyCrop(e0, as, { l: hx < 0 ? dx : 0, r: hx > 0 ? dx : 0, t: hy < 0 ? dy : 0, b: hy > 0 ? dy : 0 });
     // окно смещается вместе с краями — пересчитываем центр элемента
     const dcx = (c.x + c.w / 2 - (e0.crop.x + e0.crop.w / 2)) * k * fx;
-    const dcy = (c.y + c.h / 2 - (e0.crop.y + e0.crop.h / 2)) * k * fy;
+    const dcy = (c.y + c.h / 2 - (e0.crop.y + e0.crop.h / 2)) * ky * fy;
     const v = rot(dcx, dcy, e0.rotation || 0);
     store.change(
       () => {
         const e = store.el(e0.id);
         e.crop = { x: c.x, y: c.y, w: c.w, h: c.h };
         e.w = c.w * k;
-        e.h = c.h * k;
+        e.h = c.h * ky;
         e.x = e0.x + v.x;
         e.y = e0.y + v.y;
       },

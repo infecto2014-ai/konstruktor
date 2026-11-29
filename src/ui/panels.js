@@ -3,18 +3,21 @@
 import { h, isDarkColor } from '../core/util.js';
 import { icon } from './icons.js';
 import { categories, products, loadProduct } from '../products/index.js';
-import { TEXT_PRESETS, TEXT_STYLES, measureText } from '../elements/text.js';
+import { TEXT_PRESETS, TEXT_STYLES } from '../elements/text.js';
 import { shapeIcon } from '../elements/shapes.js';
 import { SHAPE_GROUPS, LIBRARY, MASKS, shapePath } from '../elements/library.js';
 import { ACCEPT } from '../elements/image.js';
-import { elementLabel, elementMarkup } from '../elements/index.js';
+import { openPhotoTemplate } from './photo-template.js';
+import { createPhotoTemplate, photoTemplateMarkup, photoFonts } from '../elements/photo-template.js';
+import { elementLabel } from '../elements/index.js';
 import { listProjects, deleteProject } from '../core/storage.js';
 import { ensureFont, fontStack } from '../fonts/fonts.js';
+import { bounds, dimensions } from '../editor/geometry.js';
 import { PALETTE } from './controls.js';
 
 export const PANELS = [
   { id: 'catalog', title: 'Изделие', icon: 'product' },
-  { id: 'templates', title: 'Шаблоны', icon: 'sparkle' },
+  { id: 'templates', title: 'Шаблоны', icon: 'templates' },
   { id: 'upload', title: 'Фото', icon: 'image' },
   { id: 'text', title: 'Текст', icon: 'text' },
   { id: 'elements', title: 'Элементы', icon: 'shapes' },
@@ -24,8 +27,8 @@ export const PANELS = [
 
 function thumbSVG(p, side) {
   const color = p.colors?.find((c) => c.id === p.defaultColor)?.hex || p.colors?.[0]?.hex || '#ffffff';
-  const m = side.mockup({ color, isDark: isDarkColor(color) });
-  return `<svg viewBox="0 0 ${side.width} ${side.height}" aria-hidden="true">${m.under}${m.over}</svg>`;
+  const m = p.preview?.type === 'mug' ? p.preview.body({ hot: !p.chameleon }) : side.mockup({ color, isDark: isDarkColor(color) });
+  return `<svg viewBox="0 0 ${m.width || side.width} ${m.height || side.height}" aria-hidden="true">${m.under}${m.over}</svg>`;
 }
 
 export function createPanels(app) {
@@ -67,50 +70,43 @@ export function createPanels(app) {
     const bg = h('div', { class: 'kz-colors' },
       h('button', { class: 'kz-sw kz-sw-none' + (!S.doc.backgrounds[bgKey()] ? ' is-on' : ''), title: 'Без фона', onclick: () => { actions.setBackground(null); catalog(body); } }),
       PALETTE.map((c) => h('button', { class: 'kz-sw' + (S.doc.backgrounds[bgKey()] === c ? ' is-on' : ''), style: `--sw:${c}`, title: c, onclick: () => { actions.setBackground(c); catalog(body); } })));
-    const colors = cur.colors ? [h('h4', null, 'Цвет изделия'), h('div', { class: 'kz-swatches' }, cur.colors.map((c) =>
+    const colors = cur.colors ? [h('h4', null, 'Цвет изделия'), h('div', { class: 'kz-swatches' }, cur.colors.filter((c) => !c.legacy || c.id === S.doc.color).map((c) =>
       h('button', { class: 'kz-swatch' + (c.id === S.doc.color ? ' is-on' : ''), style: `--sw:${c.hex}`, title: c.name, 'aria-label': c.name, onclick: () => actions.setColor(c.id) })))] : [];
-    body.replaceChildren(...colors, list, h('h4', null, 'Фон области печати'), bg, h('p', { class: 'kz-note' }, 'Заливает выбранную область целиком — удобно для подушек, магнитов и брелоков.'));
+    body.replaceChildren(...colors, ...(cur.measurementNote ? [h('p', { class: 'kz-note' }, cur.measurementNote)] : []), list, h('h4', null, 'Фон области печати'), bg, h('p', { class: 'kz-note' }, 'Заливает выбранную область целиком — удобно для подушек, магнитов и брелоков.'));
+  }
+
+  function photoThumb(e, assets, demo = false) {
+    const box = [-e.w*.55, -e.h*.55, e.w*1.1, e.h*1.1].join(' ');
+    return '<svg viewBox="' + box + '" aria-hidden="true">' + photoTemplateMarkup(e, assets, { demo }) + '</svg>';
   }
 
   // ---------- Шаблоны ----------
-  async function templates(body) {
-    body.replaceChildren(h('p', { class: 'kz-note' }, 'Загружаю шаблоны…'));
-    let mod;
-    try {
-      mod = await import('../elements/templates.js');
-    } catch {
-      body.replaceChildren(h('p', { class: 'kz-note' }, 'Шаблоны не загрузились. Обновите страницу.'));
-      return;
+  function templates(body) {
+    const photos = h('div', { class: 'kz-tpls' });
+    const samples = [
+      ['letters', 'ПАПА', 'Для папы'], ['letters', 'МАМА', 'Для мамы'],
+      ['letters', 'БАБУШКА', 'Для бабушки'], ['letters', 'ДЕДУШКА', 'Для дедушки'],
+      ['poster', 'GIRLFRIEND', 'GIRLFRIEND'], ['poster', 'BOYFRIEND', 'BOYFRIEND'],
+      ['archive', 'АЛЕКСАНДРОВИЧ', 'Отчество и портрет'], ['strip', 'PAPA', 'Семейная фотополоса'],
+      ['poster', 'BEST DAD', 'Коллаж BEST DAD'], ['strip', 'ONLY YOU', 'ONLY YOU'],
+      ['letters', 'СЕСТРА', 'Для сестры'], ['letters', 'БРАТ', 'Для брата'],
+      ['letters', 'ДЕД', 'ДЕД в фотографиях'],
+    ];
+    for (const [layout, word, title] of samples) {
+      const warm = layout === 'archive' || layout === 'strip';
+      const thumb = h('span', { class: 'kz-tpl-img kz-photo-card-art' + (warm ? ' warm' : '') });
+      const card = h('button', { type: 'button', class: 'kz-tpl', 'data-photo-layout': layout, 'data-photo-word': word,
+        onclick: () => openPhotoTemplate(app, { layout, word }) }, thumb, h('span', { class: 'kz-tpl-t' }, title));
+      photos.append(card);
+      lazy(card, async () => {
+        const area = { w: 280, h: 350 };
+        const e = createPhotoTemplate(layout, area, word);
+        e.ink = warm ? '#25201e' : '#faf4e9';
+        await Promise.all(photoFonts(e).map(f => ensureFont(f, word, f === 'Dela Gothic One' ? 400 : 700)));
+        thumb.innerHTML = photoThumb(e, {}, true);
+      });
     }
-    const out = [h('p', { class: 'kz-note' }, 'Нажмите на шаблон — он встанет в область печати, текст можно сразу поменять.')];
-    for (const g of mod.TEMPLATE_GROUPS) {
-      const list = mod.TEMPLATES.filter((t) => t.group === g.id);
-      if (!list.length) continue;
-      const grid = h('div', { class: 'kz-tpls' });
-      out.push(h('h4', null, g.title), grid);
-      for (const t of list) {
-        const card = h('button', { class: 'kz-tpl', title: t.title, onclick: () => actions.addTemplate(t) }, h('span', { class: 'kz-tpl-img' }), h('span', { class: 'kz-tpl-t' }, t.title));
-        grid.append(card);
-        lazy(card, () => previewTemplate(t, card.firstChild));
-      }
-    }
-    body.replaceChildren(...out);
-  }
-
-  /** Миниатюра шаблона: собираем его в квадрате 300×300 и рисуем как в редакторе */
-  async function previewTemplate(t, host) {
-    const area = { w: 300, h: 300 };
-    try {
-      const els = t.build(area);
-      for (const e of els) {
-        if (e.type !== 'text') continue;
-        const tb = await measureText(e);
-        Object.assign(e, { tbox: tb, w: tb.w, h: tb.h, lineW: tb.lineW ?? e.lineW });
-      }
-      host.innerHTML = `<svg viewBox="0 0 300 300" aria-hidden="true">${els.map((e) => elementMarkup(e, {})).join('')}</svg>`;
-    } catch {
-      host.textContent = '';
-    }
+    body.replaceChildren(h('h4', null, 'С вашими фотографиями'), photos);
   }
 
   // ---------- Фото ----------
@@ -204,6 +200,44 @@ export function createPanels(app) {
   }
 
   // ---------- Слои ----------
+  function placements(body) {
+    const scroll = body.querySelector('.kz-placement-list')?.scrollTop || 0;
+    const focus = body.contains(document.activeElement) && document.activeElement.dataset.placement;
+    const buttons = [];
+    for (const side of S.product.sides) for (const area of side.areas) {
+      const groups = new Map();
+      const bg = S.doc.backgrounds[side.id + ':' + area.id];
+      if (bg) groups.set('', []);
+      for (const el of store.areaElements(side.id, area.id)) {
+        if (el.hidden) continue;
+        const group = el.placement || '';
+        if (!groups.has(group)) groups.set(group, []);
+        groups.get(group).push(el);
+      }
+      for (const [key, elements] of groups) {
+        const background = !key && bg;
+        const bbox = background ? { w: area.w, h: area.h } : bounds(elements);
+        const name = elements[0]?.placementName || elements.map((e) => e.type === 'image' ? S.doc.assets[e.asset]?.name || 'Изображение' : elementLabel(e)).join(' + ') || 'Фон';
+        const mini = h('span', { class: 'kz-placement-img' });
+        const image = elements.find((e) => e.type === 'image');
+        if (image) mini.append(h('img', { src: S.doc.assets[image.asset].src, alt: '' }));
+        else if (elements[0]?.type === 'photoPrint') mini.innerHTML = photoThumb(elements[0], S.doc.assets);
+        else if (elements[0]?.type === 'text') mini.textContent = elements[0].text.slice(0, 2);
+        else if (elements[0]?.type === 'shape') mini.innerHTML = shapeIcon(elements[0].kind);
+        if (background) mini.style.backgroundColor = background;
+        const active = S.ui.side === side.id && S.ui.area === area.id && elements.some((e) => S.ui.selection.includes(e.id));
+        buttons.push(h('button', { class: 'kz-placement' + (active ? ' is-on' : ''), 'data-placement': side.id + ':' + area.id + ':' + key, onclick: () => app.openPlacement(side.id, area.id, elements.map((e) => e.id)) },
+          mini, h('span', null, h('b', null, name), h('small', null, area.title + ' · ' + dimensions(bbox))),
+          h('span', { html: icon('chevronRight', 14) })));
+      }
+    }
+    body.replaceChildren(h('h3', null, 'Нанесения'),
+      ...(buttons.length ? [h('div', { class: 'kz-placement-list' }, buttons)] : [h('p', { class: 'kz-note' }, 'Здесь появятся ваши принты.')]));
+    const list = body.querySelector('.kz-placement-list');
+    if (list) list.scrollTop = scroll;
+    if (focus) buttons.find((el) => el.dataset.placement === focus)?.focus({ preventScroll: true });
+  }
+
   function layers(body) {
     const side = store.side();
     const out = [];
@@ -237,8 +271,19 @@ export function createPanels(app) {
           },
         },
         h('span', { class: 'kz-layer-grip', html: icon('dots', 16) }),
-        h('span', { class: 'kz-layer-ico', html: e.type === 'text' ? icon('text', 16) : e.type === 'image' ? `<img src="${S.doc.assets[e.asset]?.src}" alt="">` : icon('shapes', 16) }),
-        h('span', { class: 'kz-layer-t' }, (e.group ? '◇ ' : '') + elementLabel(e)),
+        h('span', { class: 'kz-layer-ico', html: e.type === 'text' ? icon('text', 16) : e.type === 'image' ? `<img src="${S.doc.assets[e.asset]?.src}" alt="">` : icon(e.type === 'photoPrint' ? 'image' : 'shapes', 16) }),
+        h('button', { class: 'kz-layer-t', 'aria-pressed': String(on),
+          onclick: (ev) => {
+            const same = S.ui.area === e.area;
+            store.setUI({ area: e.area }, 'area');
+            store.select(same && (ev.shiftKey || ev.ctrlKey || ev.metaKey) ? (on ? S.ui.selection.filter((id) => id !== e.id) : [...S.ui.selection, e.id]) : [e.id]);
+          } }, e.group ? h('span', { class: 'kz-layer-group', title: 'В группе', html: icon('group', 14) }) : null, elementLabel(e)),
+        h('input', { type: 'checkbox', checked: on, 'aria-label': 'Включить в выделение · ' + elementLabel(e), onclick: (ev) => {
+          ev.stopPropagation();
+          const ids = S.ui.area === e.area ? S.ui.selection : [];
+          store.setUI({ area: e.area }, 'area');
+          store.select(on ? ids.filter((id) => id !== e.id) : [...ids, e.id]);
+        } }),
         h('button', { class: 'kz-ib', title: e.hidden ? 'Показать' : 'Скрыть', html: icon(e.hidden ? 'eyeOff' : 'eye', 16), onclick: () => actions.toggle('hidden', e.id) }),
         h('button', { class: 'kz-ib' + (e.locked ? ' is-on' : ''), title: e.locked ? 'Разблокировать' : 'Заблокировать', html: icon(e.locked ? 'lock' : 'unlock', 16), onclick: () => actions.toggle('locked', e.id) }));
         ul.append(li);
@@ -246,7 +291,14 @@ export function createPanels(app) {
       out.push(ul);
     }
     out.push(h('p', { class: 'kz-note' }, 'Перетаскивайте строки, чтобы менять порядок. Ctrl/Shift — выбрать несколько.'));
-    body.replaceChildren(...out);
+    const zones = h('div', { class: 'kz-layers-zones' });
+    placements(zones);
+    const chosen = store.selected();
+    if (chosen.length > 1) {
+      const grouped = chosen.every((e) => e.group && e.group === chosen[0].group);
+      out.push(h('button', { class: 'kz-btn kz-btn-ghost', onclick: grouped ? actions.ungroup : actions.group }, grouped ? 'Разгруппировать' : 'Сгруппировать'));
+    }
+    body.replaceChildren(zones, ...out);
   }
 
   // ---------- Проекты ----------
@@ -258,7 +310,7 @@ export function createPanels(app) {
     try {
       list = await listProjects();
     } catch {
-      body.replaceChildren(open, h('p', { class: 'kz-note' }, 'Браузер не разрешает сохранять проекты (приватный режим?). Скачайте файл проекта в разделе «Готово».'));
+      body.replaceChildren(open, h('p', { class: 'kz-note' }, 'Браузер не разрешает сохранять проекты (приватный режим?). Скачайте файл проекта через кнопку в правом верхнем углу.'));
       return;
     }
     const items = list.map((p) =>
@@ -284,6 +336,7 @@ export function createPanels(app) {
 
   const RENDER = { catalog, templates, upload, text, elements, layers, projects };
   return {
+    placements,
     render(id, body) {
       RENDER[id]?.(body);
     },

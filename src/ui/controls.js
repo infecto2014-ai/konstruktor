@@ -28,7 +28,7 @@ export function num(b, { get, set, step = 1, min, max, unit, digits = 1 }) {
     const v = parseFloat(String(input.value).replace(',', '.'));
     if (Number.isFinite(v)) set(min != null ? Math.max(min, max != null ? Math.min(max, v) : v) : v);
   };
-  input.addEventListener('change', commit);
+  input.addEventListener('change', () => { commit(); input.value = round(get(), digits); });
   input.addEventListener('keydown', (e) => e.key === 'Enter' && input.blur());
   b.add(() => document.activeElement !== input && (input.value = round(get(), digits)));
   return h('span', { class: 'kz-num-w' }, input, unit ? h('i', null, unit) : null);
@@ -36,7 +36,7 @@ export function num(b, { get, set, step = 1, min, max, unit, digits = 1 }) {
 
 export function range(b, { get, set, min, max, step, fmt = (v) => v, gesture }) {
   const id = uid('r');
-  const input = h('input', { type: 'range', min, max, step, class: 'kz-range' });
+  const input = h('input', { type: 'range', id, min, max, step, class: 'kz-range' });
   const out = h('output', { for: id });
   let g = null;
   input.addEventListener('pointerdown', () => (g = gesture()));

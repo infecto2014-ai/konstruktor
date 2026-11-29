@@ -1,7 +1,8 @@
 // Общая геометрия кружки 330 мл: Ø 82 мм, высота 95 мм, длина окружности ≈ 258 мм.
+import { photo } from '../_photo.js';
 import { r, ink, st, G, area } from '../_lib.js';
 
-export const D = 82, HGT = 95, CIRC = 258;
+export const D = 82, HGT = 95, CIRC = Math.PI * D;
 const M = 10;            // поля вида развёртки
 const HANDLE = 40;       // зона ручки (по 20 мм с каждого края развёртки)
 const AW = 200, AH = 85; // зона печати
@@ -44,27 +45,19 @@ export function wrapSide({ body, dark }) {
 
 /**
  * Вид кружки спереди для превью «на кружке».
- * opts: body — цвет корпуса, handle — цвет ручки, inner — цвет внутри, dark — тёмные блики, gloss — сила глянца.
+ * body — цвет корпуса, handle — цвет ручки.
  */
-export function mugBody({ body, handle, inner, dark, gloss = 1 }) {
-  const x = 18, y = 14, W = 140, H = 122, rx = D / 2, ry = 4.5, cxm = x + rx;
-  const c = (a) => ink(dark, a);
-  const hp = `M${x + D - 1} 27C${x + D + 18} 25 ${x + D + 31} 37 ${x + D + 30} 56C${x + D + 29} 75 ${x + D + 16} 89 ${x + D - 1} 88L${x + D - 1} 80C${x + D + 11} 80 ${x + D + 21} 70 ${x + D + 22} 56C${x + D + 23} 42 ${x + D + 13} 34 ${x + D - 1} 35Z`;
-  const bp = `M${x} ${y}V${y + HGT}A${rx} ${ry} 0 0 0 ${x + D} ${y + HGT}V${y}A${rx} ${ry} 0 0 0 ${x} ${y}Z`;
-  const under =
-    `<path d="${hp}" fill="${handle}"/>` +
-    `<path d="${bp}" fill="${body}"/>` +
-    `<ellipse cx="${cxm}" cy="${y}" rx="${rx}" ry="${ry}" fill="${inner}"/>` +
-    `<ellipse cx="${cxm}" cy="${y + 0.6}" rx="${rx - 2.4}" ry="${ry - 1}" fill="rgba(0,0,0,.16)"/>`;
-  // Мягкие вертикальные полосы — объём цилиндра; блик слева.
-  const band = (bx, w, fill) => `<rect x="${bx}" y="${y}" width="${w}" height="${HGT}" fill="${fill}"/>`;
-  const over =
-    band(x, 4, 'rgba(0,0,0,.06)') + band(x + D - 12, 6, 'rgba(0,0,0,.04)') + band(x + D - 6, 6, 'rgba(0,0,0,.09)') +
-    band(x + 10, 4, `rgba(255,255,255,${0.35 * gloss})`) + band(x + 14, 3, `rgba(255,255,255,${0.15 * gloss})`) +
-    `<ellipse cx="${cxm}" cy="${y}" rx="${rx - 1.2}" ry="${ry - 0.6}" ${st(`rgba(255,255,255,${0.5 * gloss})`, 0.5)}/>` +
-    `<path d="${bp}" ${st(c(0.22), 0.5)}/><path d="${hp}" ${st(c(0.22), 0.5)}/>` +
-    `<ellipse cx="${cxm}" cy="${y}" rx="${rx}" ry="${ry}" ${st(c(0.22), 0.5)}/>`;
-  return { width: W, height: H, under, over: G(over), face: { x, y, w: D, h: HGT } };
+export function mugBody({ body, handle }) {
+  // Измерение маски заготовки: корпус занимает 69,8 % ширины изображения.
+  const box = [12, 12, D / 0.698, HGT];
+  const base = photo('mug', box, body);
+  let over = '';
+  if (handle !== body) {
+    // У нагретого хамелеона ручка сохраняет тёмное покрытие.
+    const handleLayer = photo('mug', box, handle);
+    over = '<defs><clipPath id="mug-handle"><rect x="94" y="12" width="37" height="95"/></clipPath></defs><g clip-path="url(#mug-handle)">' + handleLayer.under + '</g>';
+  }
+  return { width: 142, height: 119, under: base.under, over, face: { x: 12, y: 12, w: D, h: HGT } };
 }
 
 /** Параметры превью: смещения отсчитываются от левого края развёртки. */

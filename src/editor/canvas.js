@@ -3,6 +3,7 @@
 // при перетаскивании меняется только transform, картинки не перерисовываются.
 
 import { SVGNS, isDarkColor, uid, round, elementAABB, unionBox } from '../core/util.js';
+import { bounds, cm, dimensions } from './geometry.js';
 import { innerMarkup, transformOf, contentSig, areaShapeMarkup, areaTransform } from '../elements/index.js';
 import { imageMarkup } from '../elements/image.js';
 
@@ -31,7 +32,7 @@ export function createCanvas(store, host) {
   }
   L.over.setAttribute('pointer-events', 'none');
 
-  let sideKey = null, drawnColor, focus = true;
+  let sideKey = null, drawnColor, focus = false;
   // Камера: SVG занимает всю сцену, видимая часть задаётся viewBox.
   // z — увеличение относительно «вписать», pan — сдвиг в пикселях экрана.
   const cam = { z: 1, px: 0, py: 0, k: 1 };
@@ -163,6 +164,7 @@ export function createCanvas(store, host) {
       const list = store.areaElements(side.id, a.id);
       let overflow = false;
       list.forEach((e, i) => {
+        e = ui.trial?.find((item) => item.id === e.id) || e;
         alive.add(e.id);
         let n = nodes.get(e.id);
         if (!n) {
@@ -172,6 +174,9 @@ export function createCanvas(store, host) {
         const sig = contentSig(e);
         if (sig !== n.sig) {
           n.g.innerHTML = innerMarkup(e, doc.assets);
+          if (e.type === 'photoPrint') {
+            n.g.prepend(svgEl('rect', { x: -e.w/2, y: -e.h/2, width: e.w, height: e.h, fill: 'none', 'pointer-events': 'all' }));
+          }
           n.sig = sig;
         }
         n.g.setAttribute('transform', transformOf(e));
@@ -221,7 +226,7 @@ export function createCanvas(store, host) {
 
   function drawOverlayRaw() {
     const { ui, doc } = store.state;
-    const sel = store.selected().filter((e) => e.side === ui.side);
+    const sel = ui.trial || store.selected().filter((e) => e.side === ui.side);
     if (!sel.length || !store.side()) {
       L.overlay.innerHTML = '';
       return;
@@ -232,8 +237,8 @@ export function createCanvas(store, host) {
     let m = '';
     if (ui.crop && sel.length === 1 && sel[0].id === ui.crop) {
       const e = sel[0], as = doc.assets[e.asset], k = e.w / e.crop.w;
-      const fw = as.w * k, fh = as.h * k;
-      const fx = -e.w / 2 - e.crop.x * k, fy = -e.h / 2 - e.crop.y * k;
+      const fw = as.w * k, fh = as.h * e.h / e.crop.h;
+      const fx = -e.w / 2 - e.crop.x * k, fy = -e.h / 2 - e.crop.y * e.h / e.crop.h;
       const ghost = { ...e, w: fw, h: fh };
       m += `<g transform="translate(${fx + fw / 2} ${fy + fh / 2})" opacity=".35" class="kz-ghost" data-crop="pan">${imageMarkup(ghost, doc.assets, { ghost: true })}</g>`;
       m += `<rect x="${-e.w / 2}" y="${-e.h / 2}" width="${e.w}" height="${e.h}" class="kz-crop-win" data-crop="pan" vector-effect="non-scaling-stroke"/>`;
@@ -256,15 +261,20 @@ export function createCanvas(store, host) {
       }
       m += `<g transform="translate(${b.x + w / 2} ${b.y + h / 2})">${frameMarkup(w, h, s, { locked: sel.some((e) => e.locked) })}</g>`;
     }
+    const box = bounds(sel);
+    const label = dimensions(box);
+    const font = 12 / s;
+    m += `<g class="kz-measure" transform="translate(${(box.x + box.x2) / 2} ${box.y2 + 16 / s})"><rect x="${-label.length * font * .31 - 5 / s}" y="${-font}" width="${label.length * font * .62 + 10 / s}" height="${font * 1.48}" rx="${4 / s}"/><text text-anchor="middle" font-size="${font}">${label}</text></g>`;
     L.overlay.innerHTML = `<g transform="${areaTransform(a)}">${m}</g>`;
   }
 
   /** Направляющие привязки к центру области */
-  function showSnap(areaId, vx, hy) {
+  function showSnap(areaId, vx, hy, distance) {
     const a = store.area(store.state.ui.side, areaId);
     let m = '';
     if (vx) m += `<path d="M${a.w / 2},0V${a.h}" class="kz-snap" vector-effect="non-scaling-stroke"/>`;
     if (hy) m += `<path d="M0,${a.h / 2}H${a.w}" class="kz-snap" vector-effect="non-scaling-stroke"/>`;
+    if (distance != null) m += `<text class="kz-reference" x="${a.w / 2}" y="${Math.max(11 / pxPerMm(), distance / 2)}" font-size="${12 / pxPerMm()}">От края зоны · ${cm(distance)} см</text>`;
     let g = L.guides.querySelector('.kz-snaps');
     if (!g) {
       g = svgEl('g', { class: 'kz-snaps' });
@@ -280,7 +290,7 @@ export function createCanvas(store, host) {
     if (what === 'load' || product.id + ':' + ui.side !== sideKey) return buildSide();
     if (what === 'color') return drawMockup();
     if (what === 'area' && focus) fit();
-    if (what === 'doc' || what === 'area') {
+    if (what === 'doc' || what === 'area' || what === 'trial' || what === 'selection') {
       if (store.state.doc.color !== drawnColor) drawMockup(); // цвет мог вернуться через Undo
       return drawElements();
     }
@@ -322,6 +332,8 @@ export function createCanvas(store, host) {
       fit();
     },
     getFocus: () => focus,
+    camera: () => ({ z: cam.z, px: cam.px, py: cam.py, focus }),
+    restoreCamera(v) { focus = v.focus; Object.assign(cam, { z: v.z, px: v.px, py: v.py }); apply(); },
     /** клиентские координаты → координаты области (мм) */
     toArea(areaId, cx, cy) {
       const g = areaNodes.get(areaId)?.g;

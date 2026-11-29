@@ -2,10 +2,12 @@
 // новые кнопки и горячие клавиши, не трогая отрисовку.
 
 import { uid, elementAABB, unionBox, isDarkColor } from '../core/util.js';
+import { bounds, scaleElements } from './geometry.js';
 import { productColor } from './canvas.js';
 import { createText, measureText, textStyleProps } from '../elements/text.js';
 import { createShape } from '../elements/shapes.js';
 import { createImage, prepareImage } from '../elements/image.js';
+import { assetHolders } from '../core/storage.js';
 import { duplicateOf } from '../elements/index.js';
 
 export function createActions(store, notify) {
@@ -13,28 +15,81 @@ export function createActions(store, notify) {
   let clipboard = null;
 
   const place = (e) => {
+    const selection = store.selected();
+    const target = selection[0];
+    if (target?.placement && selection.every((item) => item.placement === target.placement)) {
+      e.placement = target.placement;
+      if (target.placementName) e.placementName = target.placementName;
+    }
     e.side = S.ui.side;
     e.area = S.ui.area;
     return e;
   };
 
+  function copyElements(elements) {
+    const groups = new Map();
+    return elements.map((element) => {
+      const copy = duplicateOf(element);
+      if (copy.group) {
+        if (!groups.has(copy.group)) groups.set(copy.group, uid('g'));
+        copy.group = groups.get(copy.group);
+      }
+      return copy;
+    });
+  }
+
   /** Список выделенных — в порядке слоёв */
   const selIds = () => S.ui.selection.filter((id) => store.el(id));
 
-  async function remeasure(ids) {
+  const waiting = new Set();
+  let measurement = Promise.resolve(), rt;
+  function remeasure(ids) {
+    const doc = S.doc;
+    const next = async () => {
+      if (doc !== S.doc) return;
+      await measureCurrent(ids, doc);
+    };
+    measurement = measurement.then(next, next);
+    return measurement;
+  }
+  async function measureCurrent(ids, doc) {
     for (const id of ids) {
       const e = store.el(id);
       if (!e || e.type !== 'text') continue;
-      const tb = await measureText(e);
+      const original = structuredClone(e);
+      const tb = await measureText(original);
       const cur = store.el(id);
-      if (!cur) continue;
+      if (S.doc !== doc || cur !== e || ['text','font','size','weight','italic','spacing','lineHeight','align','strokeWidth','curve','shadow'].some((key) => JSON.stringify(e[key]) !== JSON.stringify(original[key]))) continue;
       // lineW — ширина прямой строки, от неё считается радиус текста по дуге
-      store.change(() => Object.assign(cur, { tbox: tb, w: tb.w, h: tb.h }, tb.lineW != null ? { lineW: tb.lineW } : {}), { history: false });
+      store.change(() => Object.assign(cur, { tbox: tb, w: tb.w * (cur.stretchX || 1), h: tb.h }, tb.lineW != null ? { lineW: tb.lineW } : {}), { history: false });
     }
   }
 
   const A = {
     remeasure,
+    flushMeasurements,
+
+    resize(scale, trial = false) {
+      const selected = store.selected();
+      if (!selected.length || !Number.isFinite(scale) || scale <= 0 || selected.some((e) => e.locked)) return;
+      const result = scaleElements(selected, scale, store.area());
+      if (trial) return store.setUI({ trial: result }, 'trial');
+      store.change(() => result.forEach((e) => Object.assign(store.el(e.id), e)));
+    },
+    acceptSize() {
+      const result = S.ui.trial;
+      if (result) store.change(() => result.forEach((e) => Object.assign(store.el(e.id), e)));
+    },
+    moveTo(axis, value) {
+      const selected = store.selected();
+      if (!selected.length || selected.some((e) => e.locked)) return;
+      const b = bounds(selected);
+      const area = store.area(), span = axis === 'x' ? b.w : b.h, limit = axis === 'x' ? area.w : area.h;
+      value = Math.max(span / 2, Math.min(limit - span / 2, value));
+      const delta = value - (axis === 'x' ? (b.x + b.x2) / 2 : (b.y + b.y2) / 2);
+      store.change(() => selected.forEach((e) => { e[axis] += delta; }));
+    },
+
 
     /** Новая надпись. style — готовый стиль текста (шрифт, цвет, дуга, тень…) */
     async addText(preset, style) {
@@ -60,22 +115,30 @@ export function createActions(store, notify) {
       store.select([e.id]);
     },
 
-    /** Шаблон: набор элементов, вписанный в активную область, одной группой */
-    async addTemplate(t) {
-      const a = store.area();
-      const g = uid('g');
-      const els = t.build(a).map((e) => ({ ...e, id: uid(), side: S.ui.side, area: S.ui.area, group: g }));
-      const under = S.doc.backgrounds[S.ui.side + ':' + S.ui.area] || productColor(S.product, S.doc);
-      if (isDarkColor(under)) {
-        for (const e of els) {
-          if (e.fill && e.fill !== 'none' && isDarkColor(e.fill)) e.fill = '#ffffff';
-          if (e.type === 'shape' && e.stroke && e.stroke !== 'none' && isDarkColor(e.stroke)) e.stroke = '#ffffff';
+    savePhotoTemplate(draft, newAssets, existingId) {
+      const original = existingId && store.el(existingId);
+      if (existingId && (!original || original.locked)) return;
+      const e = original ? { ...original } : place(structuredClone(draft));
+      if (original) {
+        for (const key of ['layout', 'word', 'caption', 'date', 'ink', 'mono', 'slots', 'typeface', 'captionFont', 'codeKind', 'codeValue', 'w', 'h']) e[key] = structuredClone(draft[key]);
+        if (e.w !== original.w || e.h !== original.h) {
+          const area = store.area(e.side, e.area);
+          let b = elementAABB(e);
+          const scale = Math.min(1, area.w / (b.x2 - b.x), area.h / (b.y2 - b.y));
+          e.w *= scale;
+          e.h *= scale;
+          b = elementAABB(e);
+          e.x += Math.max(0, -b.x) - Math.max(0, b.x2 - area.w);
+          e.y += Math.max(0, -b.y) - Math.max(0, b.y2 - area.h);
         }
       }
-      store.change((d) => d.elements.push(...els));
-      store.select(els.map((e) => e.id));
-      await remeasure(els.map((e) => e.id));
-      notify('Шаблон добавлен. Дважды щёлкните по надписи, чтобы изменить текст', 'ok');
+      store.change((d) => {
+        Object.assign(d.assets, newAssets);
+        if (original) d.elements[d.elements.indexOf(original)] = e;
+        else d.elements.push(e);
+      });
+      store.select([e.id]);
+      return e;
     },
 
     async addImageFile(file, at) {
@@ -112,7 +175,8 @@ export function createActions(store, notify) {
 
     /** Изменить свойства выделенных (или одного id). merge — ключ жеста для ползунков. */
     set(props, { id, merge } = {}) {
-      const ids = id ? [id] : selIds();
+      const ids = (id ? [id] : selIds()).filter((i) => !store.el(i)?.locked);
+      if (!ids.length) return;
       store.change(() => ids.forEach((i) => Object.assign(store.el(i), props)), { merge });
       if (ids.some((i) => store.el(i)?.type === 'text') && ['text', 'font', 'size', 'weight', 'italic', 'spacing', 'lineHeight', 'align', 'strokeWidth', 'curve', 'shadow'].some((k) => k in props)) {
         remeasureSoon(ids);
@@ -129,28 +193,40 @@ export function createActions(store, notify) {
     duplicate() {
       const list = S.doc.elements.filter((e) => S.ui.selection.includes(e.id));
       if (!list.length) return;
-      // копия группы — новая группа, одиночная копия — без группы
-      const g = list.length > 1 && list.every((e) => e.group && e.group === list[0].group) ? uid('g') : null;
-      const copies = list.map((e) => ({ ...duplicateOf(e), group: g }));
+      const copies = copyElements(list);
       store.change((d) => d.elements.push(...copies));
       store.select(copies.map((e) => e.id));
     },
 
     copy() {
-      clipboard = S.doc.elements.filter((e) => S.ui.selection.includes(e.id)).map((e) => structuredClone(e));
+      const elements = S.doc.elements.filter((e) => S.ui.selection.includes(e.id));
+      clipboard = {
+        elements: structuredClone(elements),
+        assets: Object.fromEntries(elements.flatMap(assetHolders).map((e) => [e.asset, structuredClone(S.doc.assets[e.asset])])),
+      };
     },
     paste() {
-      if (!clipboard?.length) return;
-      const a = store.area();
-      const copies = clipboard.map((e) => {
-        const c = duplicateOf(e, 8);
-        c.side = S.ui.side;
-        c.area = S.ui.area;
-        c.x = Math.min(c.x, a.w);
-        c.y = Math.min(c.y, a.h);
-        return c;
+      if (!clipboard?.elements.length) return;
+      const a = store.area(), assets = {}, mapped = new Map();
+      const copies = copyElements(clipboard.elements).map((e) => {
+        for (const holder of assetHolders(e)) {
+          if (!clipboard.assets[holder.asset]) continue;
+          if (!mapped.has(holder.asset)) {
+            const source = clipboard.assets[holder.asset];
+            const target = S.doc.assets[holder.asset];
+            const id = !target || target.src === source.src ? holder.asset : uid('a');
+            assets[id] = source;
+            mapped.set(holder.asset, id);
+          }
+          holder.asset = mapped.get(holder.asset);
+        }
+        if (e.side !== S.ui.side || e.area !== S.ui.area) {
+          delete e.placement;
+          delete e.placementName;
+        }
+        return { ...e, side: S.ui.side, area: S.ui.area, x: Math.min(e.x, a.w), y: Math.min(e.y, a.h) };
       });
-      store.change((d) => d.elements.push(...copies));
+      store.change((d) => { Object.assign(d.assets, assets); d.elements.push(...copies); });
       store.select(copies.map((e) => e.id));
     },
 
@@ -199,6 +275,12 @@ export function createActions(store, notify) {
       if (prop === 'hidden' && v) store.select(S.ui.selection.filter((i) => !ids.includes(i)));
     },
 
+    separatePlacement(name) {
+      const selected = store.selected();
+      if (!selected.length || selected.some((e) => e.locked)) return;
+      const id = uid('placement');
+      store.change(() => selected.forEach((e) => Object.assign(e, { placement: id, placementName: name.trim() })));
+    },
     group() {
       const ids = selIds();
       if (ids.length < 2) return;
@@ -214,6 +296,7 @@ export function createActions(store, notify) {
     align(how) {
       const sel = store.selected();
       if (!sel.length) return;
+      if (sel.some((e) => e.locked)) return;
       const a = store.area(S.ui.side, sel[0].area);
       const b = unionBox(sel.map(elementAABB));
       let dx = 0, dy = 0;
@@ -233,7 +316,8 @@ export function createActions(store, notify) {
       const e = sel[0], a = store.area(S.ui.side, e.area);
       const b = elementAABB(e);
       const k = Math.min(a.w / (b.x2 - b.x), a.h / (b.y2 - b.y));
-      A.set({ w: e.w * k, h: e.h * k, x: a.w / 2, y: a.h / 2, ...(e.type === 'text' ? { size: e.size * k } : {}) });
+      if (e.locked) return;
+      store.change(() => Object.assign(e, scaleElements(sel, k, a)[0], { x: a.w / 2, y: a.h / 2 }));
     },
 
     nudge(dx, dy) {
@@ -259,10 +343,17 @@ export function createActions(store, notify) {
     },
   };
 
-  let rt;
-  function remeasureSoon(ids) {
+  function flushMeasurements() {
     clearTimeout(rt);
-    rt = setTimeout(() => remeasure(ids), 60);
+    if (!waiting.size) return measurement;
+    const ids = [...waiting];
+    waiting.clear();
+    return remeasure(ids);
+  }
+  function remeasureSoon(ids) {
+    ids.forEach((id) => waiting.add(id));
+    clearTimeout(rt);
+    rt = setTimeout(flushMeasurements, 60);
   }
 
   return A;

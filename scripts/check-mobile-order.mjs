@@ -1,0 +1,44 @@
+// Сквозной путь в сенсорной эмуляции с сервера serve-workshop.mjs.
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { resolve, join } from 'node:path';
+const { chromium } = createRequire(import.meta.url)('playwright');
+const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH});
+const origin = 'http://127.0.0.1:'+Number(process.env.WORKSHOP_PORT || 5181);
+const output = resolve(process.argv[2] || 'output/playwright');
+try {
+  const context = await browser.newContext({ viewport:{width:375,height:812},hasTouch:true,isMobile:true,reducedMotion:'reduce' });
+  const page=await context.newPage();
+  page.setDefaultTimeout(12000);
+  const errors=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  await page.goto(origin+'/pechat-na-kruzhkah');
+  const cookies=page.locator('[data-cookie-choice="off"]:visible');
+  if(await cookies.count()) await cookies.tap();
+  await page.getByRole('link',{name:'Открыть в конструкторе',exact:true}).tap();
+  const root=page.locator('#konstruktor');
+  await root.locator('input[accept*="application/json"]').setInputFiles(join(output,'mug.msuv.json'));
+  await page.waitForFunction(()=>document.querySelector('.kz-saved')?.textContent==='Сохранено');
+  await root.locator('.kz-done').tap();
+  const finish=root.getByRole('dialog');
+  const quantity=finish.getByRole('spinbutton',{name:'Количество'});
+  await quantity.fill('50'); await quantity.blur();
+  await finish.getByRole('button',{name:'Сохранить в смету'}).tap();
+  const order=page.locator('dialog.order');
+  await order.locator('summary').tap();
+  await order.getByRole('link',{name:/Редактировать макет/}).tap();
+  await root.locator('.kz-done').tap();
+  assert.equal(await quantity.inputValue(),'50');
+  await quantity.fill('10'); await quantity.blur();
+  await finish.getByRole('button',{name:'Сохранить в смету'}).tap();
+  await order.waitFor({state:'visible'});
+  await page.reload();
+  await order.waitFor({state:'visible'});
+  const rows=await page.evaluate(()=>JSON.parse(localStorage.getItem('msuvenirov:estimate:v1')));
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].total,3500);
+  assert.equal(rows[0].design.placements.length,1);
+  assert.deepEqual(errors,[]);
+  await page.screenshot({path:join(output,'mobile-estimate.png')});
+  console.log('375 px, touch: белая кружка 50 → 10 после возврата, одна строка, 3500 ₽, файл сохранён.');
+} finally { await browser.close(); }

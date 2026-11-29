@@ -1,18 +1,18 @@
-// Заявка в мастерскую: предварительная цена, сборка файлов и отправка.
-// Пока сервера нет, заявка отправляется «вручную»: файлы скачиваются,
-// а клиент получает контакты. Когда появится приём заявок, достаточно
-// передать orderEndpoint в mountKonstruktor — уйдёт multipart POST.
+// Смета 4.0 получает проект, состав нанесений и отдельный PNG каждой зоны.
+// Для автономного редактора сохранён прежний маршрут скачивания файлов.
 
-import { usedAreas, designBox, printPNG, mockupPNG, fileBase } from '../export/export.js';
+import { usedAreas, designBox, printPNG, mockupPNG, fileBase, feasibleDpi } from '../export/export.js';
 import { projectToBlob } from '../core/storage.js';
+import { elementLabel } from '../elements/index.js';
+import { round } from '../core/util.js';
 import { renderMug } from '../editor/mug.js';
 
 // Цены печати DTF по формату (с сайта, раздел «Цены»), по тиражам 1–4 / 5–19 / 20+
 export const DTF = [
-  { name: 'А6', w: 105, h: 148, price: [600, 350, 280] },
-  { name: 'А5', w: 148, h: 210, price: [600, 450, 330] },
-  { name: 'А4', w: 210, h: 297, price: [800, 650, 450] },
-  { name: 'А3', w: 297, h: 420, price: [1100, 900, 680] },
+  { name: 'А6', w: 100, h: 150, price: [600, 350, 280] },
+  { name: 'А5', w: 150, h: 210, price: [600, 450, 330] },
+  { name: 'А4', w: 210, h: 280, price: [800, 650, 450] },
+  { name: 'А3', w: 280, h: 380, price: [1100, 900, 680] },
 ];
 
 export const CONTACTS = {
@@ -31,7 +31,18 @@ const tierIndex = (tiers, qty) => {
 /** Формат DTF, в который помещается дизайн (с учётом поворота листа) */
 export function dtfFormat(box) {
   const [a, b] = [Math.min(box.w, box.h), Math.max(box.w, box.h)];
-  return DTF.find((f) => a <= f.w + 1 && b <= f.h + 1) || DTF[DTF.length - 1];
+  return DTF.find((f) => a > 0 && a <= f.w + 1e-6 && b <= f.h + 1e-6);
+}
+
+function applicationsIn(doc, sideId, area) {
+  const defaultId = sideId + ':' + area.id;
+  const ids = new Set(doc.elements.filter(e => !e.hidden && e.side === sideId && e.area === area.id)
+    .map(e => e.placement || defaultId));
+  if (doc.backgrounds[defaultId]) ids.add(defaultId);
+  return [...ids].map(id => {
+    const first = doc.elements.find(e => !e.hidden && e.side === sideId && e.area === area.id && (e.placement || defaultId) === id);
+    return { id, name: first?.placementName || area.title, ...designBox(doc, sideId, area, id) };
+  });
 }
 
 /**
@@ -42,20 +53,59 @@ export function estimate(doc, product, quantity = 1) {
   const p = product.price;
   if (!p || !p.base) return null;
   quantity = Math.max(quantity, product.minQty || 1);
-  const ti = tierIndex(p.tiers, quantity);
-  // полиграфия: если есть дизайн на обороте — цена двусторонней печати
-  const duplex = p.duplex && usedAreas(doc, product).some((u) => u.side.id !== product.sides[0].id);
-  const lines = [{ title: product.title + (duplex ? ', двусторонняя' : ''), price: (duplex ? p.duplex : p.base)[ti] }];
+  const areas = usedAreas(doc, product);
+  if (p.print === 'dtf' && quantity > 50) return null;
+  if (product.preview?.type === 'mug' && quantity > 300) return null;
+  if (product.id === 'magnet' && (quantity < 100 || quantity > 3000)) return null;
+  if (product.id === 'pillow' && (areas.length !== 1 || quantity > 100)) return null;
+  const lines = [{ title: product.title, price: p.base[tierIndex(p.tiers, quantity)] }];
   if (p.print === 'dtf') {
-    for (const { side, area } of usedAreas(doc, product)) {
-      const box = designBox(doc, side.id, area);
-      if (!box || !box.w) continue;
-      const f = dtfFormat(box);
-      lines.push({ title: `Печать: ${area.title} (${f.name})`, price: f.price[ti] });
+    if (!product.colors?.some(c => c.id === doc.color && !c.legacy)) return null;
+    if (!['white','black'].includes(doc.color) && quantity < (product.id === 'shopper' ? 10 : 5)) return null;
+    const prints = [];
+    for (const { side, area } of areas) {
+      for (const box of applicationsIn(doc, side.id, area)) {
+        const f = dtfFormat(box);
+        if (!f || (product.id === 'shopper' && f === DTF[3]) ||
+            (product.id === 'tshirt' && area.id.includes('sleeve') && f !== DTF[0])) return null;
+        prints.push({ title: `Печать: ${area.title} (${f.name})`, price: f.price[tierIndex([1,5,20], quantity)] });
+      }
     }
+    if (prints.length > (product.id === 'shopper' ? 2 : 5)) return null;
+    prints.sort((a,b) => b.price - a.price);
+    prints.forEach((line, i) => lines.push(i ? { title: line.title + ' (−30%)', price: round(line.price * 0.7) } : line));
   }
   const perItem = lines.reduce((s, l) => s + l.price, 0);
   return { perItem, total: Math.round(perItem * quantity), quantity, lines, unit: p.priceUnit || null, note: product.priceNote || null, approx: true };
+}
+
+/** Снимок для общей сметы. Одна запись соответствует одному печатному PNG. */
+export function estimatePayload(doc, product, quantity) {
+  const placements = usedAreas(doc, product).map(({ side, area }) => {
+    const { x, y, w, h } = designBox(doc, side.id, area);
+    const dpi = feasibleDpi(area);
+    const fileName = `${fileBase(product,side,area)}_${doc.id}_${dpi}dpi.png`;
+    const objects = doc.elements.filter(e => !e.hidden && e.side === side.id && e.area === area.id)
+      .map(e => ({
+        label: e.type === 'image' ? doc.assets[e.asset]?.name || 'Изображение' : elementLabel(e),
+        x: round(e.x), y: round(e.y), w: round(e.w), h: round(e.h), rotation: round(e.rotation || 0), group: e.group || null,
+        placement: e.placement || (side.id + ':' + area.id),
+      }));
+    return { sideId: side.id, areaId: area.id, sideTitle: side.title, areaTitle: area.title,
+      x: round(x), y: round(y), w: round(w), h: round(h), zoneW: area.w, zoneH: area.h, applications: applicationsIn(doc, side.id, area), objects, fileName, dpi };
+  });
+  const colorName = product.colors?.find(c => c.id === doc.color)?.name || '';
+  return { doc, quantity, productTitle: product.title, colorName, placements };
+}
+
+export async function estimateFiles(payload, product, onProgress) {
+  const files = [];
+  for (const placement of payload.placements) {
+    onProgress(placement.areaTitle);
+    const result = await printPNG(payload.doc, product, placement.sideId, placement.areaId);
+    files.push(new File([result.blob], placement.fileName, { type: 'image/png' }));
+  }
+  return files;
 }
 
 /** Все файлы заявки: печатные макеты, изображения изделия, проект */
