@@ -7,9 +7,8 @@ import { TEXT_PRESETS, TEXT_STYLES } from '../elements/text.js';
 import { shapeIcon } from '../elements/shapes.js';
 import { SHAPE_GROUPS, LIBRARY, MASKS, shapePath } from '../elements/library.js';
 import { ACCEPT } from '../elements/image.js';
-import { openPhotoTemplate } from './photo-template.js';
 import { createPhotoTemplate, photoTemplateMarkup, photoFonts } from '../elements/photo-template.js';
-import { elementLabel } from '../elements/index.js';
+import { contentSig, elementLabel } from '../elements/index.js';
 import { listProjects, deleteProject } from '../core/storage.js';
 import { ensureFont, fontStack } from '../fonts/fonts.js';
 import { bounds, dimensions } from '../editor/geometry.js';
@@ -28,7 +27,9 @@ export const PANELS = [
 function thumbSVG(p, side) {
   const color = p.colors?.find((c) => c.id === p.defaultColor)?.hex || p.colors?.[0]?.hex || '#ffffff';
   const m = p.preview?.type === 'mug' ? p.preview.body({ hot: !p.chameleon }) : side.mockup({ color, isDark: isDarkColor(color) });
-  return `<svg viewBox="0 0 ${m.width || side.width} ${m.height || side.height}" aria-hidden="true">${m.under}${m.over}</svg>`;
+  // Та же заготовка, фильтры и геометрия, но в разрешении карточки.
+  const artwork = (m.under + m.over).replaceAll('/assets/products/', '/assets/products/catalog/');
+  return `<svg viewBox="0 0 ${m.width || side.width} ${m.height || side.height}" aria-hidden="true">${artwork}</svg>`;
 }
 
 export function createPanels(app) {
@@ -60,7 +61,9 @@ export function createPanels(app) {
           h('span', { class: 'kz-card-img' }), h('span', { class: 'kz-card-t' }, p.title), p.subtitle ? h('span', { class: 'kz-card-s' }, p.subtitle) : null);
         grid.append(card);
         lazy(card, async () => {
+          if (!card.isConnected || S.ui.panel !== 'catalog') return;
           const prod = await loadProduct(p.id);
+          if (!card.isConnected || S.ui.panel !== 'catalog') return;
           card.firstChild.innerHTML = thumbSVG(prod, prod.sides[0]);
         });
       }
@@ -96,7 +99,7 @@ export function createPanels(app) {
       const warm = layout === 'archive' || layout === 'strip';
       const thumb = h('span', { class: 'kz-tpl-img kz-photo-card-art' + (warm ? ' warm' : '') });
       const card = h('button', { type: 'button', class: 'kz-tpl', 'data-photo-layout': layout, 'data-photo-word': word,
-        onclick: () => openPhotoTemplate(app, { layout, word }) }, thumb, h('span', { class: 'kz-tpl-t' }, title));
+        onclick: () => app.editPhotoPrint({ layout, word }) }, thumb, h('span', { class: 'kz-tpl-t' }, title));
       photos.append(card);
       lazy(card, async () => {
         const area = { w: 280, h: 350 };
@@ -200,10 +203,19 @@ export function createPanels(app) {
   }
 
   // ---------- Слои ----------
+  const placementViews = new WeakMap();
   function placements(body) {
-    const scroll = body.querySelector('.kz-placement-list')?.scrollTop || 0;
-    const focus = body.contains(document.activeElement) && document.activeElement.dataset.placement;
-    const buttons = [];
+    let view = placementViews.get(body);
+    if (!view) {
+      const list = h('div', { class: 'kz-placement-list' });
+      const empty = h('p', { class: 'kz-note' }, 'Здесь появятся ваши принты.');
+      view = { list, empty, rows: new Map() };
+      placementViews.set(body, view);
+      body.replaceChildren(h('h3', null, 'Нанесения'), list, empty);
+    }
+    const focusedRow = body.contains(document.activeElement) ? document.activeElement : null;
+    const alive = new Set();
+    let index = 0;
     for (const side of S.product.sides) for (const area of side.areas) {
       const groups = new Map();
       const bg = S.doc.backgrounds[side.id + ':' + area.id];
@@ -215,31 +227,68 @@ export function createPanels(app) {
         groups.get(group).push(el);
       }
       for (const [key, elements] of groups) {
-        const background = !key && bg;
-        const bbox = background ? { w: area.w, h: area.h } : bounds(elements);
-        const name = elements[0]?.placementName || elements.map((e) => e.type === 'image' ? S.doc.assets[e.asset]?.name || 'Изображение' : elementLabel(e)).join(' + ') || 'Фон';
-        const mini = h('span', { class: 'kz-placement-img' });
+        const id = side.id + ':' + area.id + ':' + key;
+        alive.add(id);
+        let row = view.rows.get(id);
+        if (!row) {
+          const mini = h('span', { class: 'kz-placement-img' }), name = h('b'), detail = h('small');
+          const button = h('button', { class: 'kz-placement', 'data-placement': id,
+            onclick: () => app.openPlacement(side.id, area.id, row.elements.map((e) => e.id)) },
+            mini, h('span', null, name, detail), h('span', { html: icon('chevronRight', 14) }));
+          row = { button, mini, name, detail };
+          view.rows.set(id, row);
+        }
+        const background = (!key && bg) || '';
+        const first = elements[0];
+        const title = first?.placementName || elements.map((e) => e.type === 'image' ? S.doc.assets[e.asset]?.name || 'Изображение' : elementLabel(e)).join(' + ') || 'Фон';
+        if (title !== row.name.textContent) row.name.textContent = title;
+        const box = background ? area : bounds(elements);
+        if (row.width !== box.w || row.height !== box.h || row.areaTitle !== area.title) {
+          const size = area.title + ' · ' + dimensions(box);
+          if (size !== row.detail.textContent) row.detail.textContent = size;
+          row.width = box.w;
+          row.height = box.h;
+          row.areaTitle = area.title;
+        }
+        if (row.background !== background) row.mini.style.backgroundColor = row.background = background;
         const image = elements.find((e) => e.type === 'image');
-        if (image) mini.append(h('img', { src: S.doc.assets[image.asset].src, alt: '' }));
-        else if (elements[0]?.type === 'photoPrint') mini.innerHTML = photoThumb(elements[0], S.doc.assets);
-        else if (elements[0]?.type === 'text') mini.textContent = elements[0].text.slice(0, 2);
-        else if (elements[0]?.type === 'shape') mini.innerHTML = shapeIcon(elements[0].kind);
-        if (background) mini.style.backgroundColor = background;
+        const thumb = image ? S.doc.assets[image.asset] : first?.type === 'photoPrint' ? contentSig(first)
+          : first?.type === 'text' ? first.text.slice(0, 2) : first?.kind;
+        const kind = image ? 'image' : first?.type;
+        if (row.thumb !== thumb || row.kind !== kind || (kind === 'photoPrint' && row.assets !== S.doc.assets)) {
+          if (image && thumb) row.mini.replaceChildren(h('img', { src: thumb.src, alt: '' }));
+          else if (kind === 'photoPrint') row.mini.innerHTML = photoThumb(first, S.doc.assets);
+          else if (kind === 'shape') row.mini.innerHTML = shapeIcon(first.kind);
+          else row.mini.textContent = kind === 'text' ? thumb : '';
+          Object.assign(row, { thumb, kind, assets: kind === 'photoPrint' ? S.doc.assets : null });
+        }
+        row.elements = elements;
         const active = S.ui.side === side.id && S.ui.area === area.id && elements.some((e) => S.ui.selection.includes(e.id));
-        buttons.push(h('button', { class: 'kz-placement' + (active ? ' is-on' : ''), 'data-placement': side.id + ':' + area.id + ':' + key, onclick: () => app.openPlacement(side.id, area.id, elements.map((e) => e.id)) },
-          mini, h('span', null, h('b', null, name), h('small', null, area.title + ' · ' + dimensions(bbox))),
-          h('span', { html: icon('chevronRight', 14) })));
+        row.button.classList.toggle('is-on', active);
+        if (view.list.children[index] !== row.button) view.list.insertBefore(row.button, view.list.children[index] || null);
+        index++;
       }
     }
-    body.replaceChildren(h('h3', null, 'Нанесения'),
-      ...(buttons.length ? [h('div', { class: 'kz-placement-list' }, buttons)] : [h('p', { class: 'kz-note' }, 'Здесь появятся ваши принты.')]));
-    const list = body.querySelector('.kz-placement-list');
-    if (list) list.scrollTop = scroll;
-    if (focus) buttons.find((el) => el.dataset.placement === focus)?.focus({ preventScroll: true });
+    for (const [id, row] of view.rows) if (!alive.has(id)) {
+      row.button.remove();
+      view.rows.delete(id);
+    }
+    if (view.list.hidden !== !index) view.list.hidden = !index;
+    if (view.empty.hidden !== !!index) view.empty.hidden = !!index;
+    if (focusedRow?.isConnected && focusedRow !== document.activeElement) focusedRow.focus({ preventScroll: true });
   }
 
+  const layerViews = new WeakMap();
   function layers(body) {
     const side = store.side();
+    let zones = body.querySelector('.kz-layers-zones');
+    const signature = JSON.stringify([S.product.id, side.id, S.ui.selection, S.doc.elements.filter((e) => e.side === side.id)
+      .map((e) => [e.id, e.area, e.type, e.asset, e.group, e.hidden, e.locked, elementLabel(e)])]);
+    const previous = zones && layerViews.get(zones);
+    if (previous?.doc === S.doc && previous.signature === signature) {
+      placements(zones);
+      return;
+    }
     const out = [];
     for (const a of side.areas) {
       const els = store.areaElements(side.id, a.id).slice().reverse();
@@ -291,7 +340,8 @@ export function createPanels(app) {
       out.push(ul);
     }
     out.push(h('p', { class: 'kz-note' }, 'Перетаскивайте строки, чтобы менять порядок. Ctrl/Shift — выбрать несколько.'));
-    const zones = h('div', { class: 'kz-layers-zones' });
+    zones ||= h('div', { class: 'kz-layers-zones' });
+    layerViews.set(zones, { doc: S.doc, signature });
     placements(zones);
     const chosen = store.selected();
     if (chosen.length > 1) {
@@ -338,6 +388,7 @@ export function createPanels(app) {
   return {
     placements,
     render(id, body) {
+      io?.disconnect();
       RENDER[id]?.(body);
     },
   };

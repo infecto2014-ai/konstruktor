@@ -11,25 +11,52 @@ export function assetHolders(element) {
 
 const DB = 'msuv-konstruktor';
 const STORE = 'projects';
+const INFO = 'project-info';
 let dbp;
 
 function db() {
   if (!dbp) {
     dbp = new Promise((res, rej) => {
-      const r = indexedDB.open(DB, 1);
-      r.onupgradeneeded = () => r.result.createObjectStore(STORE, { keyPath: 'id' });
-      r.onsuccess = () => res(r.result);
+      const r = indexedDB.open(DB, 2);
+      let blocked = false;
+      r.onupgradeneeded = e => {
+        if (!e.oldVersion) r.result.createObjectStore(STORE, { keyPath: 'id' });
+        const info = r.result.createObjectStore(INFO, { keyPath: 'id' });
+        if (e.oldVersion === 1) {
+          const cursor = r.transaction.objectStore(STORE).openCursor();
+          cursor.onsuccess = () => {
+            const row = cursor.result;
+            if (!row) return;
+            const { id, name, productId, updated, thumb } = row.value;
+            info.put({ id, name, productId, updated, thumb });
+            row.continue();
+          };
+        }
+      };
+      r.onblocked = () => {
+        blocked = true;
+        dbp = null;
+        rej(new Error('Закройте другие вкладки с прежней версией конструктора и повторите сохранение'));
+      };
+      r.onsuccess = () => {
+        const conn = r.result;
+        if (blocked) { conn.close(); return; }
+        conn.onversionchange = () => { conn.close(); dbp = null; };
+        res(conn);
+      };
       r.onerror = () => { dbp = null; rej(r.error); };
     });
   }
   return dbp;
 }
 
-async function tx(mode, fn) {
+async function tx(stores, mode, fn) {
   const d = await db();
   return new Promise((res, rej) => {
-    const t = d.transaction(STORE, mode);
-    const req = fn(t.objectStore(STORE));
+    const t = d.transaction(stores, mode);
+    let req;
+    try { req = fn(t); }
+    catch (error) { t.abort(); rej(error); return; }
     t.oncomplete = () => res(req?.result);
     t.onabort = t.onerror = () => rej(t.error || new Error('Не удалось сохранить проект'));
   });
@@ -42,19 +69,52 @@ export function pruneAssets(doc) {
   return doc;
 }
 
-export const saveProject = (doc, thumb) =>
-  tx('readwrite', (s) => s.put({ id: doc.id, name: doc.name, productId: doc.productId, updated: doc.updated, thumb, doc }));
+// The editor replaces an uploaded asset when the picture changes. Only the layout mutates.
+export function projectSnapshot(doc) {
+  const { assets, ...model } = doc;
+  return pruneAssets({ ...structuredClone(model), assets: { ...assets } });
+}
 
-export const loadProject = (id) => tx('readonly', (s) => s.get(id)).then((r) => r?.doc);
+const storedImages = new WeakMap();
+function databaseAsset(asset) {
+  let entry = storedImages.get(asset);
+  if (!entry || entry.src !== asset.src) {
+    entry = { src: asset.src, blob: new Blob([asset.src]) };
+    storedImages.set(asset, entry);
+  }
+  return { ...asset, src: entry.blob };
+}
 
-export const deleteProject = (id) => tx('readwrite', (s) => s.delete(id));
+export function saveProject(doc, thumb) {
+  const { id, name, productId, updated } = doc;
+  const assets = Object.fromEntries(Object.entries(doc.assets).map(([key, asset]) => [key, databaseAsset(asset)]));
+  return tx([STORE, INFO], 'readwrite', t => {
+    t.objectStore(INFO).put({ id, name, productId, updated, thumb });
+    return t.objectStore(STORE).put({ id, doc: { ...doc, assets } });
+  });
+}
+
+export async function loadProject(id) {
+  const record = await tx(STORE, 'readonly', t => t.objectStore(STORE).get(id));
+  const doc = record?.doc;
+  if (doc) await Promise.all(Object.values(doc.assets || {}).map(async asset => {
+    if (!(asset.src instanceof Blob)) return; // version 1 saves kept the data URL as text
+    const blob = asset.src;
+    asset.src = await blob.text();
+    storedImages.set(asset, { src: asset.src, blob });
+  }));
+  return doc;
+}
+
+export const deleteProject = id => tx([STORE, INFO], 'readwrite', t => {
+  t.objectStore(INFO).delete(id);
+  return t.objectStore(STORE).delete(id);
+});
 
 /** Список проектов без самих документов, свежие сверху */
 export async function listProjects() {
-  const all = (await tx('readonly', (s) => s.getAll())) || [];
-  return all
-    .map(({ id, name, productId, updated, thumb }) => ({ id, name, productId, updated, thumb }))
-    .sort((a, b) => b.updated - a.updated);
+  const info = await tx(INFO, 'readonly', t => t.objectStore(INFO).getAll());
+  return info.sort((a, b) => b.updated - a.updated);
 }
 
 export const LAST_KEY = 'msuv-konstruktor:last';
@@ -75,7 +135,7 @@ export function lastProjectId() {
 
 /** Файл проекта: тот же документ с картинками внутри */
 export function projectToBlob(doc) {
-  return new Blob([JSON.stringify({ format: 'msuv-project', ...pruneAssets(structuredClone(doc)) })], { type: 'application/json' });
+  return new Blob([JSON.stringify({ format: 'msuv-project', ...pruneAssets({ ...doc, assets: { ...doc.assets } }) })], { type: 'application/json' });
 }
 
 export async function projectFromFile(file) {

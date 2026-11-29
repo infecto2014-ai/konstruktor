@@ -80,14 +80,12 @@ export function createStore() {
      * opts.merge — склеить с предыдущим шагом истории (перетаскивание, ползунки).
      */
     change(mutate, opts = {}) {
-      const before = snap(state.doc);
+      const before = opts.history !== false && !(opts.merge && pending === opts.merge) ? snap(state.doc) : null;
       state.ui.trial = null;
       mutate(state.doc);
       state.doc.updated = Date.now();
       if (opts.history !== false) {
-        if (opts.merge && pending === opts.merge) {
-          /* тот же жест — не плодим шаги */
-        } else {
+        if (before !== null) {
           past.push(before);
           if (past.length > HISTORY_LIMIT) past.shift();
           future = [];

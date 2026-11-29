@@ -8,7 +8,6 @@ import { FONTS, FONT_CATS, ensureFont, fontStack } from '../fonts/fonts.js';
 import { PT_MM } from '../elements/text.js';
 import { imageDpi, dpiVerdict, imageProcessors, ACCEPT, IMAGE_FILTERS } from '../elements/image.js';
 import { MASKS, LIBRARY, shapePath } from '../elements/library.js';
-import { openPhotoTemplate } from './photo-template.js';
 import { photoTemplateDpi } from '../elements/photo-template.js';
 import { TYPE_TITLES } from '../elements/index.js';
 
@@ -314,7 +313,7 @@ export function createProps(app, root) {
         const t = sel[0].type;
         if (t === 'photoPrint') {
           const edit = h('button', { type: 'button', class: 'kz-btn kz-btn-ghost', disabled: sel[0].locked,
-            onclick: () => openPhotoTemplate(app, one().layout, one()) }, 'Редактировать фотопринт');
+            onclick: () => app.editPhotoPrint(one().layout, one()) }, 'Редактировать фотопринт');
           kids.splice(1, 0, edit);
           const quality = h('p', { class: 'kz-note' });
           binder.add(() => {

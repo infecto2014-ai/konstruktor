@@ -109,6 +109,11 @@ function fittedPhoto(box, asset, slot) {
   return { x:(asset.w-w)*clamp(slot?.x ?? .5,0,1),y:(asset.h-h)*clamp(slot?.y ?? .5,0,1),w,h };
 }
 
+export function photoCropViewBox(box, asset, slot) {
+  const c = fittedPhoto(box, asset, slot);
+  return `${c.x} ${c.y} ${c.w} ${c.h}`;
+}
+
 export function photoTemplateDpi(e, assets) {
   const scene = composition(e);
   const scaleX = e.w/scene.w, scaleY = e.h/(scene.h+footerHeight(e,scene.w));
@@ -127,7 +132,7 @@ function heading(text,font,x,y,width,size,ink,outlined=false) {
   return `<text x="${x}" y="${y}" font-family="${font}" font-weight="700" font-size="${size}" textLength="${width}" lengthAdjust="spacingAndGlyphs" fill="${outlined?'none':ink}"${outlined?' stroke="'+ink+'" stroke-width=".8"':''}>${esc(text)}</text>`;
 }
 let serial=0;
-export function photoTemplateMarkup(e,assets,{demo=false}={}) {
+export function photoTemplateMarkup(e,assets,{demo=false, editable=false}={}) {
   const scene = composition(e), footer = footerHeight(e,scene.w), height=scene.h+footer;
   const key = 'photo-print-'+(++serial), ink=esc(e.ink);
   let markup = '';
@@ -144,7 +149,6 @@ export function photoTemplateMarkup(e,assets,{demo=false}={}) {
   scene.boxes.forEach((b,i) => {
     const slot=e.slots[i], asset=assets[slot?.asset] || (demo ? demoPhoto(e,i) : null);
     if (!asset) return;
-    const c=fittedPhoto(b,asset,slot);
     // Один снимок может заполнять много букв. В SVG встраиваем оригинал один раз.
     const source = slot?.asset || asset.src;
     if (!sources.has(source)) {
@@ -153,7 +157,8 @@ export function photoTemplateMarkup(e,assets,{demo=false}={}) {
       markup += `<defs><image id="${id}" width="${asset.w}" height="${asset.h}" href="${esc(asset.src)}"/></defs>`;
     }
     const filter = e.mono ? ` filter="url(#${key}-bw)"` : '';
-    let image = `<svg x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" viewBox="${c.x} ${c.y} ${c.w} ${c.h}" preserveAspectRatio="none" overflow="hidden"><use href="#${sources.get(source)}"${filter}/></svg>`;
+    const marker = editable ? ` data-photo-slot="${i}"` : '';
+    let image = `<svg${marker} x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" viewBox="${photoCropViewBox(b,asset,slot)}" preserveAspectRatio="none" overflow="hidden"><use href="#${sources.get(source)}"${filter}/></svg>`;
     if (b.path || b.ch) {
       const clip = key + '-' + i;
       const mask = b.path

@@ -159,8 +159,8 @@ export function createCanvas(store, host) {
     const alive = new Set();
     for (const a of side.areas) {
       const an = areaNodes.get(a.id);
-      const bgc = doc.backgrounds[side.id + ':' + a.id];
-      an.bg.setAttribute('fill', bgc || 'transparent');
+      const bgc = doc.backgrounds[side.id + ':' + a.id] || 'transparent';
+      if (an.bg.getAttribute('fill') !== bgc) an.bg.setAttribute('fill', bgc);
       const list = store.areaElements(side.id, a.id);
       let overflow = false;
       list.forEach((e, i) => {
@@ -179,9 +179,13 @@ export function createCanvas(store, host) {
           }
           n.sig = sig;
         }
-        n.g.setAttribute('transform', transformOf(e));
-        if (e.opacity < 1) n.g.setAttribute('opacity', e.opacity);
-        else n.g.removeAttribute('opacity');
+        const transform = transformOf(e);
+        if (n.g.getAttribute('transform') !== transform) n.g.setAttribute('transform', transform);
+        const opacity = e.opacity < 1 ? String(e.opacity) : null;
+        if (n.g.getAttribute('opacity') !== opacity) {
+          if (opacity === null) n.g.removeAttribute('opacity');
+          else n.g.setAttribute('opacity', opacity);
+        }
         n.g.style.display = e.hidden ? 'none' : '';
         n.g.classList.toggle('is-locked', !!e.locked);
         if (an.els.children[i] !== n.g) an.els.insertBefore(n.g, an.els.children[i] || null);

@@ -21,6 +21,11 @@ export function registerImageProcessor(p) {
 
 /** Файл → оптимизированный ресурс { src, w, h, name } */
 export async function prepareImage(file) {
+  const { blob, w, h } = await prepareImageFile(file);
+  return { src: await blobToDataURL(blob), w, h, name: file.name };
+}
+
+export async function prepareImageFile(file) {
   if (!/^image\/(jpeg|png|webp)$/.test(file.type)) throw new Error('Поддерживаются JPG, PNG и WEBP');
   if (file.size > MAX_FILE) throw new Error('Файл больше 25 МБ — уменьшите его, пожалуйста');
   const url = URL.createObjectURL(file);
@@ -28,7 +33,7 @@ export async function prepareImage(file) {
     const img = await loadImage(url);
     const W = img.naturalWidth, H = img.naturalHeight;
     const scale = Math.min(1, MAX_SIDE / Math.max(W, H));
-    if (scale === 1) return { src: await blobToDataURL(file), w: W, h: H, name: file.name };
+    if (scale === 1) return { blob: file, w: W, h: H };
     const c = document.createElement('canvas');
     c.width = Math.max(1, Math.round(W * scale));
     c.height = Math.max(1, Math.round(H * scale));
@@ -37,7 +42,8 @@ export async function prepareImage(file) {
     g.drawImage(img, 0, 0, c.width, c.height);
     const type = file.type === 'image/jpeg' ? 'image/jpeg' : 'image/png';
     const blob = await new Promise((r) => c.toBlob(r, type, 0.92));
-    return { src: await blobToDataURL(blob), w: c.width, h: c.height, name: file.name };
+    if (!blob) throw new Error('Не удалось подготовить фотографию.');
+    return { blob, w: c.width, h: c.height };
   } finally {
     URL.revokeObjectURL(url);
   }

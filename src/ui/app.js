@@ -5,7 +5,7 @@
 import { h, uid, download, isDarkColor } from '../core/util.js';
 import { icon } from './icons.js';
 import { createStore, createDoc } from '../core/store.js';
-import { saveProject, loadProject, rememberLast, lastProjectId, projectFromFile, projectToBlob, pruneAssets } from '../core/storage.js';
+import { saveProject, loadProject, rememberLast, lastProjectId, projectFromFile, projectToBlob, projectSnapshot } from '../core/storage.js';
 import { createCanvas, productColor } from '../editor/canvas.js';
 import { attachInteraction } from '../editor/interaction.js';
 import { createActions } from '../editor/actions.js';
@@ -13,7 +13,6 @@ import { createPanels, PANELS } from './panels.js';
 import { createProps } from './props.js';
 import { loadProduct, products } from '../products/index.js';
 import { ACCEPT } from '../elements/image.js';
-import { openPhotoTemplate } from './photo-template.js';
 import { photoFonts } from '../elements/photo-template.js';
 import { ensureFont } from '../fonts/fonts.js';
 
@@ -95,6 +94,7 @@ export async function createApp(root, options = {}) {
     store.select([]);
     openPanel(null);
     canvas.setFocus(false);
+    drawWorkbar();
     previewB.focus();
   } }, 'Готово');
   const props = h('aside', { class: 'kz-props', 'aria-label': 'Настройки' }, placementList, sheetDone, propsBody);
@@ -107,12 +107,22 @@ export async function createApp(root, options = {}) {
   // ---------- модули ----------
   const canvas = createCanvas(store, stageHost);
   const actions = createActions(store, notify);
-  const app = { root, store, actions, canvas, notify, options, openPanel, openPlacement, pickFile: () => file.click(), pickProjectFile: () => projFile.click(), switchProduct, openProject, runProcessor, focusText: null, openFonts: null };
+  const app = { root, store, actions, canvas, notify, options, openPanel, openPlacement, editPhotoPrint, pickFile: () => file.click(), pickProjectFile: () => projFile.click(), switchProduct, openProject, runProcessor, focusText: null, openFonts: null };
   attachInteraction(store, canvas, { onRemeasure: (ids) => actions.remeasure(ids) });
   const panels = createPanels(app);
   createProps(app, propsBody);
 
   const mobile = () => innerWidth < 860;
+
+  async function editPhotoPrint(layout, existing) {
+    const doc = S.doc;
+    try {
+      const { openPhotoTemplate } = await import('./photo-template.js');
+      if (S.doc === doc && root.isConnected) openPhotoTemplate(app, layout, existing);
+    } catch {
+      notify('Не удалось открыть настройки фотопринта. Попробуйте ещё раз.', 'error');
+    }
+  }
 
   /** Сообщить сцене, какие края заняты панелями — изделие центрируется в свободной части */
   function updateInsets() {
@@ -135,9 +145,17 @@ export async function createApp(root, options = {}) {
       }
     }
   }
-  const observer = new ResizeObserver(() => requestAnimationFrame(updateInsets));
+  let insetFrame = 0, settleTimer;
+  function scheduleInsets() {
+    if (!insetFrame) insetFrame = requestAnimationFrame(() => { insetFrame = 0; updateInsets(); });
+  }
+  const observer = new ResizeObserver(scheduleInsets);
   [root, top, props, panel, bottom].forEach((node) => observer.observe(node));
-  const settle = () => { requestAnimationFrame(updateInsets); setTimeout(updateInsets, 220); };
+  const settle = () => {
+    scheduleInsets();
+    clearTimeout(settleTimer);
+    settleTimer = setTimeout(scheduleInsets, 220);
+  };
 
   // ---------- панели ----------
   function openPanel(id) {
@@ -151,8 +169,8 @@ export async function createApp(root, options = {}) {
     });
     if (id) {
       panelTitle.textContent = PANELS.find((p) => p.id === id).title;
-      panels.render(id, panelBody);
     }
+    panels.render(id, panelBody);
     settle();
   }
   function togglePanel(id) {
@@ -182,11 +200,12 @@ export async function createApp(root, options = {}) {
     previewB.setAttribute('aria-label', on ? 'Вернуться к редактированию' : 'Просмотр без рамок');
     previewB.title = previewB.getAttribute('aria-label');
     drawTop();
+    drawWorkbar();
     settle();
   }
 
   // ---------- верхняя и нижняя панели ----------
-  let editPlace = null, sleevesOpen = false;
+  let editPlace = null, sleevesOpen = false, drawnColor, topKey = '';
   matchMedia('(max-width: 859px)').addEventListener('change', () => {
     if (S.product) { sleevesOpen = false; drawTop(); settle(); }
   });
@@ -206,9 +225,23 @@ export async function createApp(root, options = {}) {
   function drawTop() {
     const p = S.product;
     const c = p.colors?.find((x) => x.id === S.doc.color);
-    productChip.innerHTML = `${c ? `<i style="--sw:${c.hex}"></i>` : ''}<span>${p.title}</span>${icon('chevronDown', 16)}`;
+    if (productChip.dataset.product !== p.id || drawnColor !== S.doc.color) {
+      productChip.dataset.product = p.id;
+      productChip.innerHTML = `${c ? `<i style="--sw:${c.hex}"></i>` : ''}<span>${p.title}</span>${icon('chevronDown', 16)}`;
+    }
     const preview = root.classList.contains('is-preview');
-    const sides = preview && usedSides().length ? usedSides() : p.sides;
+    const used = preview ? usedSides() : [];
+    const sides = used.length ? used : p.sides;
+    const nextKey = [p.id, preview, mobile(), sleevesOpen, ...sides.map((side) => side.id)].join('|');
+    if (nextKey === topKey) {
+      for (const b of sideTabs.querySelectorAll('[data-side]')) {
+        const active = b.dataset.side === S.ui.side;
+        b.classList.toggle('is-on', active);
+        if ((b.getAttribute('aria-pressed') === 'true') !== active) b.setAttribute('aria-pressed', String(active));
+      }
+      return;
+    }
+    topKey = nextKey;
     const previousFocus = sideTabs.contains(document.activeElement) ? document.activeElement.textContent : '';
     const tabs = [];
     const sleeves = sides.filter((s) => ['left', 'right'].includes(s.id));
@@ -225,14 +258,13 @@ export async function createApp(root, options = {}) {
     sideTabs.parentElement.hidden = sides.length < 2;
     if (previousFocus) ([...sideTabs.querySelectorAll('button')].find((b) => b.textContent === previousFocus) || sideTabs.querySelector('[aria-expanded]'))?.focus({ preventScroll: true });
     function sideButton(s) {
-      return h('button', { class: 'kz-side' + (s.id === S.ui.side ? ' is-on' : ''), 'aria-pressed': String(s.id === S.ui.side), onclick: () => { sleevesOpen = false; setSide(s.id); } }, s.title);
+      return h('button', { 'data-side': s.id, class: 'kz-side' + (s.id === S.ui.side ? ' is-on' : ''), 'aria-pressed': String(s.id === S.ui.side), onclick: () => { sleevesOpen = false; setSide(s.id); } }, s.title);
     }
-    undoB.disabled = !store.canUndo();
-    redoB.disabled = !store.canRedo();
   }
 
   function drawColors() {
     const p = S.product;
+    drawnColor = S.doc.color;
     colorsBar.hidden = !p.colors;
     if (!p.colors) { root.dataset.tone = 'light'; return; }
     colorsBar.replaceChildren(...p.colors.filter((c) => !c.legacy || c.id === S.doc.color).map((c) =>
@@ -267,8 +299,12 @@ export async function createApp(root, options = {}) {
     const mugView = S.ui.view === 'mug';
     zoomBox.hidden = focusB.hidden = mugView;
     focusB.innerHTML = icon(canvas.getFocus() ? 'product' : 'fit', 16) + `<span>${canvas.getFocus() ? 'Всё изделие' : 'Область крупно'}</span>`;
+    drawEmpty();
+  }
+
+  function drawEmpty() {
     const wasEmpty = !empty.hidden;
-    empty.hidden = S.doc.elements.some((e) => !e.hidden && e.side === S.ui.side && e.area === S.ui.area) || !!S.doc.backgrounds[S.ui.side + ':' + S.ui.area] || mugView;
+    empty.hidden = S.doc.elements.some((e) => !e.hidden && e.side === S.ui.side && e.area === S.ui.area) || !!S.doc.backgrounds[S.ui.side + ':' + S.ui.area] || S.ui.view === 'mug';
     if (wasEmpty !== !empty.hidden) settle();
   }
 
@@ -300,7 +336,8 @@ export async function createApp(root, options = {}) {
   };
 
   canvas.onChange((what) => {
-    if (what === 'camera' && !empty.hidden) requestAnimationFrame(updateInsets);
+    if (what !== 'camera') return;
+    if (!empty.hidden) scheduleInsets();
     showZoom();
   });
 
@@ -314,6 +351,7 @@ export async function createApp(root, options = {}) {
   let timer;
   let revision = 0;
   let pendingSave = Promise.resolve();
+  let scheduledDoc = null, scheduledRevision = -1, scheduledSide = null;
   const itemId = new URL(location.href).searchParams.get('item');
 
   function markCurrent(doc) {
@@ -328,13 +366,17 @@ export async function createApp(root, options = {}) {
   function flushSave() {
     clearTimeout(timer);
     if (!S.doc) return pendingSave;
+    if (S.doc === scheduledDoc && revision === scheduledRevision && S.ui.side === scheduledSide) return pendingSave;
     const untouched = !S.doc.id && !S.doc.elements.length && !Object.keys(S.doc.backgrounds).length && saved.textContent !== 'Сохраняю…';
     if (untouched) return pendingSave;
     S.doc.id ||= uid('p');
     if (itemId) S.doc.draftFor = itemId;
     const current = S.doc;
-    const doc = pruneAssets(structuredClone(current));
+    const doc = projectSnapshot(current);
     const product = S.product, side = S.ui.side, version = revision;
+    scheduledDoc = current;
+    scheduledRevision = version;
+    scheduledSide = side;
     const save = async () => {
       const { thumbnail } = await import('../export/export.js');
       const thumb = await thumbnail(doc, product, side).catch(() => null);
@@ -351,6 +393,7 @@ export async function createApp(root, options = {}) {
     };
     pendingSave = pendingSave.catch(() => {}).then(save);
     pendingSave.catch(() => {
+      if (current === scheduledDoc && version === scheduledRevision && side === scheduledSide) scheduledDoc = null;
       if (current !== S.doc || revision !== version) return;
       saved.textContent = 'Скачать проект';
       saved.title = 'Автосохранение недоступно. Скачайте редактируемый файл';
@@ -527,7 +570,7 @@ export async function createApp(root, options = {}) {
     const n = e.target.closest('.kz-el') || document.elementsFromPoint(e.clientX, e.clientY).map((node) => node.closest('.kz-el')).find(Boolean);
     const el = n && store.el(n.dataset.id);
     if (!el || el.locked) return;
-    if (el.type === 'photoPrint') { store.select([el.id]); openPhotoTemplate(app, el.layout, el); }
+    if (el.type === 'photoPrint') { store.select([el.id]); editPhotoPrint(el.layout, el); }
     if (el.type === 'text') {
       if (innerWidth < 860) props.classList.add('is-expanded');
       store.select([el.id]);
@@ -539,23 +582,29 @@ export async function createApp(root, options = {}) {
   // ---------- реакция на изменения ----------
   store.subscribe((what) => {
     if (!S.product) return;
-    drawTop();
-    if (['load', 'side', 'area', 'mug', 'doc', 'color'].includes(what)) drawWorkbar();
-    if (['load', 'doc', 'color'].includes(what)) drawColors();
+    const colorChanged = drawnColor !== S.doc.color;
+    if (what === 'load' || what === 'side' || colorChanged || (what === 'doc' && editPlace)) drawTop();
+    if (undoB.disabled === store.canUndo()) undoB.disabled = !store.canUndo();
+    if (redoB.disabled === store.canRedo()) redoB.disabled = !store.canRedo();
+    if (['load', 'side', 'area', 'mug'].includes(what)) drawWorkbar();
+    else if (what === 'doc') drawEmpty();
+    if (what === 'load' || colorChanged) drawColors();
     if (what === 'mug' || what === 'load' || what === 'side' || (S.ui.view === 'mug' && (what === 'doc' || what === 'color'))) drawMug();
     if (what === 'doc' || what === 'color') {
-      saved.textContent = 'Сохраняю…';
+      if (saved.textContent !== 'Сохраняю…') saved.textContent = 'Сохраняю…';
       autosave();
     }
     if (S.ui.panel === 'layers' && ['doc', 'selection', 'side', 'load'].includes(what)) panels.render('layers', panelBody);
-    if (S.ui.panel === 'catalog' && (what === 'load' || what === 'color')) panels.render('catalog', panelBody);
+    if (S.ui.panel === 'catalog' && (what === 'load' || colorChanged)) panels.render('catalog', panelBody);
     if (['doc', 'load', 'selection', 'area', 'side'].includes(what)) panels.placements(placementList);
     if (['load','side','area','selection','mug','doc'].includes(what)) {
-      root.classList.toggle('has-selection', S.ui.selection.length > 0);
+      const hasSelection = S.ui.selection.length > 0;
+      const changed = root.classList.contains('has-selection') !== hasSelection;
+      root.classList.toggle('has-selection', hasSelection);
       if (!S.ui.selection.length) props.classList.remove('is-expanded');
       // на телефоне после добавления элемента шторка инструмента уступает место настройкам
       if (what === 'selection' && mobile() && S.ui.selection.length && ['text', 'elements', 'upload', 'templates'].includes(S.ui.panel)) openPanel(null);
-      settle();
+      if (changed || what !== 'doc') settle();
     }
     if (what === 'load') root.dataset.product = S.product.id;
   });

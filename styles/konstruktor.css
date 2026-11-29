@@ -412,6 +412,9 @@
 @font-face { font-family: Onest; font-weight: 100 900; font-display: swap; src: url('../src/fonts/onest-cyrillic.woff2') format('woff2'); unicode-range: U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116; }
 @font-face { font-family: Onest; font-weight: 100 900; font-display: swap; src: url('../src/fonts/onest-latin.woff2') format('woff2'); unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+2000-206F,U+20AC,U+2122,U+2190-2199; }
 @font-face { font-family: 'Merch Oswald'; font-weight: 200 700; font-display: swap; src: url('../src/fonts/merch-oswald.ttf') format('truetype'); }
+/* Частые символы интерфейса. Полные лица выше обслуживают остальные символы. */
+@font-face { font-family: Onest; font-weight: 100 900; font-display: swap; src: url('../src/fonts/onest-ui-latin.woff2') format('woff2'); unicode-range: U+0020-007E,U+00A0,U+00AB,U+00B0,U+00B7,U+00BB,U+00D7-00D8,U+2010-2015,U+2018-201F,U+2022,U+2026,U+2030,U+20AC,U+2190-2193; }
+@font-face { font-family: 'Merch Oswald'; font-weight: 200 700; font-display: swap; src: url('../src/fonts/oswald-ui.woff2') format('woff2'); unicode-range: U+0020-007E,U+00A0,U+00AB,U+00B0,U+00B7,U+00BB,U+00D7-00D8,U+2010-2015,U+2018-201F,U+2022,U+2026,U+2030,U+20AC,U+2190-2193,U+0301,U+0400-045F,U+20BD,U+2116,U+2212; }
 
 .kz { --props-w: clamp(270px, 23vw, 340px); min-height: 0; }
 .kz-logo { display: block; width: 98px; height: 36px; object-fit: contain; }

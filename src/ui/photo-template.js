@@ -1,9 +1,9 @@
-import { h, uid, SVGNS, isDarkColor } from '../core/util.js';
+import { h, uid, SVGNS, isDarkColor, blobToDataURL } from '../core/util.js';
 import { ensureFont } from '../fonts/fonts.js';
 import { printCodeError } from '../elements/print-codes.js';
 import { productColor } from '../editor/canvas.js';
-import { ACCEPT, prepareImage } from '../elements/image.js';
-import { createPhotoTemplate, fitPhotoTemplate, photoSlots, photoTemplateMarkup, photoFonts, availableTypefaces, headingFont, CAPTION_FONTS, PHOTO_MAX_ZOOM, PHOTO_LAYOUTS } from '../elements/photo-template.js';
+import { ACCEPT, prepareImageFile } from '../elements/image.js';
+import { createPhotoTemplate, fitPhotoTemplate, photoSlots, photoTemplateMarkup, photoCropViewBox, photoFonts, availableTypefaces, headingFont, CAPTION_FONTS, PHOTO_MAX_ZOOM, PHOTO_LAYOUTS } from '../elements/photo-template.js';
 
 const emptySlot = () => ({ asset: null, zoom: 1, x: .5, y: .5 });
 const field = (title, input) => h('label', { class: 'kz-photo-field' }, h('span', null, title), input);
@@ -143,7 +143,12 @@ export function openPhotoTemplate(app, layout, existing) {
       if (!slot) return;
       slot[key] = Number(input.value);
       output.textContent = Math.round(slot[key] * 100) + '%';
-      redraw();
+      const frame = svg.querySelector(`[data-photo-slot="${selected}"]`);
+      const asset = getAsset(slot.asset);
+      if (frame && asset) {
+        const box = { w: Number(frame.getAttribute('width')), h: Number(frame.getAttribute('height')) };
+        frame.setAttribute('viewBox', photoCropViewBox(box, asset, slot));
+      }
     } });
     const output = h('output');
     controls.push({ key, input, output, row: h('label', { class: 'kz-photo-slider' }, h('span', null, title), input, output) });
@@ -207,12 +212,12 @@ export function openPhotoTemplate(app, layout, existing) {
       if (added === targets.length || !dialog.open) break;
       status.textContent = 'Загружаем ' + image.name + '…';
       try {
-        const asset = await prepareImage(image);
+        const { blob, w, h } = await prepareImageFile(image);
+        const asset = { src: await blobToDataURL(blob), w, h, name: image.name };
         if (!dialog.open) return;
         const id = uid('a');
         additions[id] = asset;
-        await cachePreview(id, asset);
-        if (!dialog.open) return;
+        previewAssets.set(id, { ...asset, src: URL.createObjectURL(blob) });
         Object.assign(draft.slots[targets[added++]], emptySlot(), { asset: id });
       } catch (err) {
         failures.push(image.name + ' — ' + (err.message || 'не удалось прочитать файл'));
@@ -287,7 +292,7 @@ export function openPhotoTemplate(app, layout, existing) {
     const missingPhotos = draft.slots.some((slot) => !getAsset(slot.asset));
     example.hidden = !missingPhotos;
     const images = Object.fromEntries(draft.slots.filter((s) => s.asset).map((s) => [s.asset, previewAssets.get(s.asset) || getAsset(s.asset)]));
-    svg.innerHTML = photoTemplateMarkup(draft, images, { demo: missingPhotos });
+    svg.innerHTML = photoTemplateMarkup(draft, images, { demo: missingPhotos, editable: true });
   }
   function apply() {
     if (loading) return;

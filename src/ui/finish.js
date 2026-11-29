@@ -5,7 +5,7 @@ import { h, download } from '../core/util.js';
 import { icon } from './icons.js';
 import { usedAreas, printPNG, areaSVG, mockupPNG, fileBase, feasibleDpi, PRINT_DPI } from '../export/export.js';
 import { estimate, estimatePayload, estimateFiles, buildFiles, orderSummary, summaryText, submitOrder, CONTACTS } from '../order/order.js';
-import { projectToBlob } from '../core/storage.js';
+import { projectSnapshot, projectToBlob } from '../core/storage.js';
 import { renderMug } from '../editor/mug.js';
 
 const rub = (n) => n.toLocaleString('ru-RU') + ' ₽';
@@ -142,7 +142,9 @@ export function openFinish(app) {
     fields.forEach(el => el.disabled = true);
     try {
       await app.saveCurrent();
-      const snapshot = structuredClone(doc);
+      const snapshot = projectSnapshot(doc);
+      // The integration receives its own asset records. Data URL strings are immutable.
+      for (const id of Object.keys(snapshot.assets)) snapshot.assets[id] = { ...snapshot.assets[id] };
       snapshot.order = { size: form.size, quantity: form.quantity };
       const payload = estimatePayload(snapshot, product, form.quantity);
       payload.files = await estimateFiles(payload, product, title => { status.textContent = 'Подготовка PNG · ' + title; });
